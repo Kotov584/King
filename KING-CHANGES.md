@@ -283,3 +283,47 @@ Diagnostics added (always on, log only):
 - `texback::note_untiled`: copy-backs that cannot be tiled are counted per kind (width, height, depth, mips, element bytes, swizzle). The warning repeats for each new kind and at each power of two.
 
 Tests: `draw::dispatch_dropped_tests`, `texback::tests::untiled_copy_backs_are_counted_by_kind`.
+
+## The AMD-hang shader runs with one loop budget (2026-12-08)
+
+`39f0e9aeb156a61c` (compute) was left out on AMD (`pipeline/make.rs` `AMD_HANG`) and dropped every frame of play. It now runs in a budgeted translation. `VICTORY_AMD_HANG_FORM=0` leaves it out again, and `VICTORY_AMD_HANG_SHADERS=1` keeps its old meaning: it runs in the plain translation.
+
+What the shader is:
+- An outer loop of 2,732 blocks over items whose count is read from a buffer (dword 500).
+- Inside it, a 1,355-block loop that probes a hash and walks a voxel grid. It tests neighbour cells' occupied bit (bit 29) and has about 400 early exits merging in two blocks.
+- Two small list walks of `-1`-terminated lists.
+- At the end it bins results into a grid: 13-bit x/y packed per group, plus an atomic count per cell.
+- My best reading is a visibility/occupancy pass over a voxel grid with random directions (`sin`/`cos`, hash), feeding something placed per grid cell. Lighting probes are a plausible use, but that is not proven.
+
+Root cause of the device removal, as far as can be found without running it in the game:
+- The translator caps each loop at 4,096 iterations on its own.
+- Loops inside loops multiply that cap: up to 4,096^3 iterations a lane when the counts it reads are not what the console had. No GPU finishes that before Windows resets it.
+- The card was removed 6 s after the pipeline was made (play-1796691878).
+
+The long build is the driver's compiler on this code size. Pipelines made on the RX 9070 XT by `pipeline::compile_probe`, with no dispatch:
+
+| Run | Time |
+|---|---|
+| As translated in the game | 243 s |
+| Again, same code | 210 s, then 0.0 s from the driver's cache |
+| Without loop limits | 327 s, so the limits are not the slow part |
+| Budgeted form, beside 450 s of 256 MiB copies from another process | 201 s, no removal |
+
+Five builds at once beside the running game did remove the device (16:09:01, play-1796771003), so the probe now refuses to run while king.exe does.
+
+Change:
+- `victory_shader::emit::with_loop_budget(budget, f)`: every counted back edge also adds one to a per-lane private slot (`Shader::loop_budget_slot`, zeroed at entry). The lane leaves through the loop-limit abort once the slot reaches `budget`.
+- `shader_cache::host_shader_as` translates the `AMD_HANG` shaders so when not on NVIDIA. They are translated anew each run and not cached, like the culling floor.
+- The budget is `VICTORY_AMD_HANG_BUDGET`, default 4,096.
+- A `shader-replace` file for the shader is ignored in this form, and it is logged. The game folder's `39f0e9aeb156a61c.compute.dxil` is the plain translation.
+- The pipeline key carries the budget.
+- Other shaders translate exactly as before (tested), so `TRANSLATOR_VERSION` is unchanged.
+
+Remaining risk:
+- The first run makes the pipeline for about 3-4 minutes in the background. The shader is dropped until then, as before.
+- If the removal was not a runaway loop but a driver miscompile, the card can still be removed when it first runs. `VICTORY_AMD_HANG_FORM=0` turns this off.
+
+Tests:
+- `emit::lower::tests::a_loop_budget_counts_back_edges_into_one_slot_and_validates`: DXIL validated with dxil.dll; the scope ends after the call.
+- `pipeline::make::tests::the_amd_hang_shader_runs_budgeted_unless_forced_plain_or_the_form_is_off`.
+- `pipeline::compile_probe` (ignored; makes a pipeline on the card).
