@@ -335,8 +335,11 @@ impl<'a> Lower<'a> {
         // CS_Transmission writes black 16x16 blocks along the waterline (around arms, hulls).
         // Only where the group is one host wave (no other wave's `ds_min` to overwrite);
         // `VICTORY_LDS_INIT=thread0` keeps thread 0 alone.
-        let threads: u32 = cs.threads.iter().product();
-        if every_lane_init_on() && threads <= super::host_max_wave().max(32) {
+        // Only the shape larp-amd checked by hand (5dc3b25986622949, 6f225b641c5b0708,
+        // 6871d6e4b3ac9a10): 8x8 groups whose thread 0 writes the identities of a
+        // `ds_max` (LDS[0] = 0) and a `ds_min` (LDS[4] = -1).
+        let water_tile = cs.threads[..] == [8, 8, 1] && out == [(0, 0), (4, u32::MAX)];
+        if every_lane_init_on() && water_tile && super::host_max_wave() >= 64 {
             if let Ok(prior) = self.guard(b, j) {
                 return Some((prior.map(|g| self.s.m.bin(self.cur, Bin::Or, first, g)), out));
             }

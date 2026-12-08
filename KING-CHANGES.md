@@ -112,5 +112,6 @@ speech mouths stay still" as a known issue on the RX 9070 XT.
   along the waterline, around arms and boat hulls in front of water. Now every lane
   that the console narrowed down to thread 0 writes the same constants, as
   iceboerg00/larp-amd does by patching those programs (`by_hash/code.rs`, GPL-3.0).
-  Only where the group is one host wave. `VICTORY_LDS_INIT=thread0` brings back
-  the old behaviour. The translator version is now 25, so shaders are rebuilt once.
+  Only for the 8x8 water tiles larp-amd checked (thread 0 writing 0 and -1, the
+  identities of the tile's max and min), on hosts with 64-lane waves.
+  `VICTORY_LDS_INIT=thread0` brings back the old behaviour. Translator version 26.
