@@ -21,6 +21,13 @@ fn first_thread_init_on() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_LDS_INIT").ok().is_none_or(|v| v.trim() != "0"))
 }
 
+/// Whether every lane under the `v_cmpx` does the constant LDS setup, not thread 0
+/// alone (`VICTORY_LDS_INIT=thread0` for thread 0 alone, as before).
+fn every_lane_init_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_LDS_INIT").ok().is_none_or(|v| v.trim() != "thread0"))
+}
+
 
 impl<'a> Lower<'a> {
     /// The values of VGPRs `reg..reg + n` as `inst` reads them.
@@ -224,7 +231,7 @@ impl<'a> Lower<'a> {
         addr: Option<&Operand>,
         data: &[Operand],
         elements: &[(u32, u32)],
-    ) -> Option<(V, Vec<(u32, u32)>)> {
+    ) -> Option<(Option<V>, Vec<(u32, u32)>)> {
         let StageIo::Cs(cs) = &self.x.native.io else {
             return None;
         };
@@ -319,7 +326,22 @@ impl<'a> Lower<'a> {
                 .op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[])
         };
         let (c, zero) = (self.cur, self.s.m.i32(0));
-        Some((self.s.m.cmp(c, pred::EQ, flat, zero), out))
+        let first = self.s.m.cmp(c, pred::EQ, flat, zero);
+        // Every lane the `v_cmpx` narrowed from writes the same constants too, as larp-amd's
+        // patches of the water tiles do (`v_cmpx` made `s_nop`; iceboerg00/larp-amd,
+        // `by_hash/code.rs`, GPL-3.0): where thread 0 took the other copy of the body
+        // (CS_TransmissionVolumetrics 6871d6e4b3ac9a10, a dry thread 0 with water lanes) it
+        // never reaches this store, the min and max words stay undefined and
+        // CS_Transmission writes black 16x16 blocks along the waterline (around arms, hulls).
+        // Only where the group is one host wave (no other wave's `ds_min` to overwrite);
+        // `VICTORY_LDS_INIT=thread0` keeps thread 0 alone.
+        let threads: u32 = cs.threads.iter().product();
+        if every_lane_init_on() && threads <= super::host_max_wave().max(32) {
+            if let Ok(prior) = self.guard(b, j) {
+                return Some((prior.map(|g| self.s.m.bin(self.cur, Bin::Or, first, g)), out));
+            }
+        }
+        Some((Some(first), out))
     }
 
     pub(super) fn ds(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
@@ -671,7 +693,7 @@ impl<'a> Lower<'a> {
                 && let Some((first, constants)) =
                     self.first_thread_init(b, i, addr.as_ref(), data, &elements)
             {
-                let at = self.begin_guarded(Some(first));
+                let at = self.begin_guarded(first);
                 for (bytes, value) in constants {
                     let index = self.s.m.i32(bytes / 4);
                     let value = self.s.m.i32(value);

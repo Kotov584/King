@@ -887,7 +887,14 @@ impl Shader {
         // into the world, RX 7000/9000 fail the same way in a few programs -
         // while a wave-uniform one is right. A constant index has nothing to
         // read, and a per-lane one is the program's own non-uniform access.
-        let index = if !nonuniform && !matches!(index, V::Const(_)) && super::lower::heap_first_lane() {
+        // Pixel programs only (`heap_first_lane_all` for every program): in a
+        // compute program such an index is often the thread's own, and the first
+        // lane's value gave the others a wrong view (larp-amd 5d7f95f, GPL-3.0).
+        let index = if !nonuniform
+            && !matches!(index, V::Const(_))
+            && super::lower::heap_first_lane()
+            && (self.pixel || super::lower::heap_first_lane_all())
+        {
             self.flags |= flags::WAVE_OPS;
             let i32t = self.t.i32;
             self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])

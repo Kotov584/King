@@ -1483,7 +1483,8 @@ fn create() -> windows::core::Result<Host> {
         if amd {
             tracing::info!(
                 heap_first_lane = victory_shader::emit::heap_first_lane(),
-                "host device: AMD GPU (heap indices read as one value for the wave)"
+                every_program = victory_shader::emit::heap_first_lane_all(),
+                "host device: AMD GPU (pixel heap indices read as one value for the wave; VICTORY_HEAP_FIRST_LANE=all for every program as before)"
             );
         }
         let detected_nvidia = victory_shader::emit::host::is_nvidia(&device);

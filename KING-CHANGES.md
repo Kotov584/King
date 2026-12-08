@@ -91,3 +91,26 @@ speech mouths stay still" as a known issue on the RX 9070 XT.
   hold the old default, Auto, start on Keyboard once.
 - The exe icon was already King's; Explorer showed its cached copy (`ie4uinit -show`
   refreshes it).
+
+## AMD: wave-wide texture index in pixel shaders only
+
+- On AMD cards a texture index without the non-uniform mark is read once for the
+  whole wave (`VICTORY_HEAP_FIRST_LANE`, a crash workaround). It used to apply to
+  every shader. It now applies to pixel shaders only. In compute shaders such an
+  index is often the thread's own (a ray hit's material, a light's texture), and
+  the first thread's value gave every other thread the wrong texture: magenta and
+  dark ray-traced light on foliage, boats and windows.
+  `VICTORY_HEAP_FIRST_LANE=all` brings back the old behaviour. The shader cache key
+  changes, so the first start after this recompiles shaders.
+  Ported from iceboerg00/larp-amd commit 5d7f95f (GPL-3.0, like King).
+
+## Water: no black blocks along the waterline
+
+- The water's transmission passes keep two shared words (the tile's min and max depth)
+  that only thread 0 of a tile sets up. When thread 0 is a dry pixel and takes the
+  other copy of the code, nothing sets them, and the pass draws black 16x16 blocks
+  along the waterline, around arms and boat hulls in front of water. Now every lane
+  that the console narrowed down to thread 0 writes the same constants, as
+  iceboerg00/larp-amd does by patching those programs (`by_hash/code.rs`, GPL-3.0).
+  Only where the group is one host wave. `VICTORY_LDS_INIT=thread0` brings back
+  the old behaviour. The translator version is now 25, so shaders are rebuilt once.

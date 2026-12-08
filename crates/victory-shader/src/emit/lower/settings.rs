@@ -188,7 +188,8 @@ pub fn host_settings() -> [u32; 5] {
         super::super::shader::view_heap_limit(),
         super::super::shader::raw_views(),
         host_key(),
-        u32::from(heap_first_lane()),
+        // 2: pixel programs only (King, after larp-amd 5d7f95f); 3: every program (before)
+        if !heap_first_lane() { 0 } else if heap_first_lane_all() { 3 } else { 2 },
     ]
 }
 
@@ -304,12 +305,25 @@ pub fn heap_first_lane() -> bool {
     static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let forced = *OVERRIDE.get_or_init(|| {
         match std::env::var("VICTORY_HEAP_FIRST_LANE").ok().as_deref().map(str::trim) {
-            Some("1") | Some("on") | Some("true") => Some(true),
+            Some("1") | Some("on") | Some("true") | Some("all") => Some(true),
             Some("0") | Some("off") | Some("false") => Some(false),
             _ => None,
         }
     });
     forced.unwrap_or_else(host_amd)
+}
+
+/// `VICTORY_HEAP_FIRST_LANE=all`: [`heap_first_lane`] in every program, as
+/// before. By default it is only in pixel programs: in a compute program an
+/// index without the mark is often the thread's own (a hit's material, a
+/// light's texture), and the first lane's value gave the other lanes a wrong
+/// view (magenta and black ray-traced light, green water). Ported from
+/// iceboerg00/larp-amd 5d7f95f (GPL-3.0-or-later).
+pub fn heap_first_lane_all() -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALL.get_or_init(|| {
+        std::env::var("VICTORY_HEAP_FIRST_LANE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+    })
 }
 
 /// [`heap_first_lane`] without the process environment: `1`/`on`/`true` forces
