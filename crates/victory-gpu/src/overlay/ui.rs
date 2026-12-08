@@ -644,6 +644,23 @@ fn section_label(ui: &mut egui::Ui, title: &str) {
     ui.add_space(2.0);
 }
 
+/// King's crown mark, as the launcher's icon draws it: a band and three
+/// points, filled, in `rect`.
+fn paint_crown(p: &egui::Painter, rect: Rect, color: Color32) {
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top() + 1.0, rect.bottom() - 1.0);
+    let w = r - l;
+    let band = b - (b - t) * 0.28;
+    // Three points (each a triangle, so every shape is convex) on a band.
+    let tips = [(0.0, t + (b - t) * 0.15), (0.5, t), (1.0, t + (b - t) * 0.15)];
+    for (at, top) in tips {
+        let x = l + w * at;
+        let half = w * 0.22;
+        let points = vec![pos2((x - half).max(l), band), pos2(x, top), pos2((x + half).min(r), band)];
+        p.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+    p.rect_filled(Rect::from_min_max(pos2(l, band - 0.5), pos2(r, b)), 1.0, color);
+}
+
 fn pill_badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     egui::Frame::new()
         .fill(bg)
@@ -1007,11 +1024,18 @@ fn shadow_text(painter: &egui::Painter, pos: Pos2, text: &str, font: FontId, col
 /// The F3 HUD's build/console/card/CPU footer, in the HUD's dim monospace
 /// style (MiniVI's and sixmoon's panels name what a screenshot was taken
 /// with); a line the build does not know is not drawn.
+/// King: the console mode and whether hardware ray tracing is live now,
+/// so the HUD says which lighting is on screen (F5 switches it).
+fn hud_mode() -> String {
+    let rt = if crate::hwrt::active() { "RT on" } else { "RT off" };
+    format!("{} · {rt}", crate::console::current().mode())
+}
+
 fn hud_identity(ui: &mut egui::Ui, stats: &Stats) {
     for line in crate::host::panel::identity_lines(
         crate::host::panel::VERSION,
         crate::host::panel::BUILD,
-        crate::console::current().mode(),
+        &hud_mode(),
         &stats.gpu_name,
         &stats.cpu_name,
     ) {
@@ -1027,7 +1051,7 @@ fn hud_identity_shadowed(ui: &mut egui::Ui, stats: &Stats, shadow_a: f32) {
     for line in crate::host::panel::identity_lines(
         crate::host::panel::VERSION,
         crate::host::panel::BUILD,
-        crate::console::current().mode(),
+        &hud_mode(),
         &stats.gpu_name,
         &stats.cpu_name,
     ) {
@@ -7350,13 +7374,18 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
                 paint_drag_grip(&mut top_ui, header_drag_hovered);
                 top_ui.add_space(4.0);
             }
-            let (mark, _) = top_ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
-            top_ui.painter().rect_filled(mark, 0.0, ROSE);
-            top_ui.add_space(7.0);
-            top_ui.label(RichText::new("RE").size(13.5).strong().color(TEXT));
-            top_ui.label(RichText::new("VI").size(13.5).strong().color(ROSE));
-            top_ui.label(RichText::new("CTORY").size(13.5).strong().color(TEXT));
+            // King: the crown mark and the name, the version, and whether
+            // hardware ray tracing is live (F5 switches it).
+            let (mark, _) = top_ui.allocate_exact_size(vec2(18.0, 14.0), Sense::hover());
+            paint_crown(top_ui.painter(), mark, ROSE);
             top_ui.add_space(6.0);
+            top_ui.label(RichText::new("KING").size(13.5).strong().color(TEXT));
+            top_ui.add_space(6.0);
+            pill_badge(&mut top_ui, &format!("v{}", crate::host::panel::VERSION), GLASS_WELL, DIM);
+            top_ui.add_space(4.0);
+            let rt_live = crate::hwrt::active();
+            pill_badge(&mut top_ui, if rt_live { "RT ON" } else { "RT OFF" }, GLASS_WELL, if rt_live { ROSE } else { DIM });
+            top_ui.add_space(4.0);
             pill_badge(&mut top_ui, "F1", GLASS_WELL, DIM);
             top_ui.add_space(10.0);
 

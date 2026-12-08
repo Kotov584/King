@@ -1846,7 +1846,18 @@ void clean_rt(uint3 at : SV_DispatchThreadID) {
     if (at.x >= width || at.y >= height) return;
     int2 p = int2(at.xy);
     float3 c = unpack(rt_light[p]);
-    if (!garbage_refl(c)) return;
+    if (!garbage_refl(c)) {
+        // King: foliage's bounce light came out dark maroon (green far
+        // under red and blue, too dim for `garbage_refl`). Light bounced
+        // off plants and ground is never that; red neon is lost with it.
+        float rb = max(c.r, c.b);
+        if (ok3(c) && rb > 1e-5 && c.g < 0.5 * rb) {
+            float t = saturate((0.5 * rb - c.g) / (0.4 * rb));
+            float m = min(1.6 * dot(max(c, 0.0), LUMA), rb);
+            rt_light[p] = pack(lerp(c, m * float3(0.9, 1.0, 0.8), t));
+        }
+        return;
+    }
     float3 sum = 0.0;
     float n = 0.0;
     for (int dy = -1; dy <= 1; dy++) {
