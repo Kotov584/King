@@ -1,4 +1,4 @@
-﻿//! Unit tests for host breadcrumbs, trails, scratch pools, and refresh batching.
+//! Unit tests for host breadcrumbs, trails, scratch pools, and refresh batching.
 
 use super::*;
 
@@ -863,7 +863,9 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(super::super::pillarbox((3840, 2160), (3840, 2160)), None);
         assert_eq!(super::super::pillarbox((3840, 2160), (3754, 2112)), None);
         assert_eq!(super::super::pillarbox((3840, 2160), (2560, 1440)), None);
-        assert_eq!(super::super::pillarbox((3840, 2160), (5120, 1440)), None);
+        // Bigger than the window and of another shape: grown to the window's shape.
+        assert_eq!(super::super::pillarbox((3840, 2160), (5120, 1440)), Some(((7680, 2160), (1920, 0))));
+        assert_eq!(super::super::pillarbox((3840, 2160), (1280, 800)), Some(((3840, 2400), (0, 120))));
         // Same-aspect lower resolutions scale to fill the borderless screen.
         assert_eq!(super::super::pillarbox((1920, 1080), (3840, 2160)), None);
         assert_eq!(super::super::pillarbox((2560, 1440), (3840, 2160)), None);

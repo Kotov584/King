@@ -69,3 +69,25 @@ In the same log the renderer dropped draws whose pipelines were still compiling
 (`VICTORY_PIPELINE_WAIT_MS=5`), and with the library cold, slow shaders such as the
 face skin shaders miss that window. Separately, the project already lists "cutscene
 speech mouths stay still" as a known issue on the RX 9070 XT.
+
+## Screen size, keyboard prompts and icon (2026-12-07)
+
+- "Native (Monitor)" is the screen's real size: the title's process is DPI-unaware,
+  and `GetSystemMetrics` told it 1280x800 on a 2560x1600 screen at 200%, so the game
+  drew at a quarter of the screen's pixels. `primary_monitor_size` now reads the
+  display mode (`EnumDisplaySettingsW`).
+- 2560x1600 stopped the title while starting (`int3` at +0x2473e88, the render-target
+  alias pool). Every size outside the title's own modes now gets the 1024 MiB pool.
+- Under 2160 lines the interface is fitted by the `fwui` layout scale again, not the
+  root size: with the root size the logo, menus, loading screens and pause menu were
+  drawn small in the top-left corner. `VICTORY_UI_FIT=root` brings the root size back.
+- Tried and dropped: 3456x2160 and 3840x2400 for a 16:10 screen ran the title out of
+  one of its own memory pools while starting (`int3` at +0x2219650, called from the
+  allocator at +0x4fac3c0).
+- In a borderless window, a picture bigger than the window and of another shape (the
+  stock 3840x2160 on a 16:10 screen) now keeps its shape with bars, instead of being
+  stretched.
+- Button prompts default to Keyboard. Saved files from before (no `prompts_v`) that
+  hold the old default, Auto, start on Keyboard once.
+- The exe icon was already King's; Explorer showed its cached copy (`ie4uinit -show`
+  refreshes it).

@@ -1,4 +1,4 @@
-﻿//! Swap-chain presentation, frame pacing meter, and display status.
+//! Swap-chain presentation, frame pacing meter, and display status.
 
 use super::*;
 
@@ -89,7 +89,8 @@ pub(super) struct Presenter {
 /// area's size and where the picture's top left corner is in them, centred
 /// at its own size, when it fits and the aspect ratios differ (3840x2160 in
 /// 5120x2160: 640 columns each side; 3840x2160 in 3840x2400: 120 rows
-/// top/bottom); else `None`, so same-aspect lower-resolution outputs (e.g.
+/// top/bottom), or grown to the window's shape when it does not fit (3840x2160
+/// for a 1280x800 window: 3840x2400 buffers); else `None`, so same-aspect lower-resolution outputs (e.g.
 /// 1920x1080 on 3840x2160, or 3440x1440 on 5120x2160) scale to fill the
 /// borderless window instead of postage-stamping at 1:1.
 pub(super) fn pillarbox(image: (u32, u32), client: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
@@ -99,8 +100,24 @@ pub(super) fn pillarbox(image: (u32, u32), client: (u32, u32)) -> Option<((u32, 
         && client.0 > 0
         && client.1 > 0
         && ((image.0 as f64 / image.1 as f64) - (client.0 as f64 / client.1 as f64)).abs() < 0.03;
-    (fits && client != image && !same_aspect)
-        .then(|| (client, ((client.0 - image.0) / 2, (client.1 - image.1) / 2)))
+    if client == image || same_aspect {
+        return None;
+    }
+    if fits {
+        return Some((client, ((client.0 - image.0) / 2, (client.1 - image.1) / 2)));
+    }
+    // King: a picture bigger than the window (the title's 3840x2160 in a
+    // DPI-unaware 1280x800 window on a 2560x1600 screen) was stretched to
+    // the window's shape. Now the buffers are the picture grown to the
+    // window's shape (3840x2400, 120 rows top and bottom) and scaled down to
+    // it, so the picture keeps its shape, in the middle.
+    let (iw, ih, cw, ch) = (u64::from(image.0), u64::from(image.1), u64::from(client.0), u64::from(client.1));
+    let size = if iw * ch > ih * cw {
+        (image.0, ((iw * ch).div_ceil(cw)) as u32 + 1 & !1)
+    } else {
+        (((ih * cw).div_ceil(ch)) as u32 + 1 & !1, image.1)
+    };
+    (size.0 <= 16384 && size.1 <= 16384).then(|| (size, ((size.0 - image.0) / 2, (size.1 - image.1) / 2)))
 }
 
 /// The client area's size of `hwnd`; (0, 0) if minimized or unknown.

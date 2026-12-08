@@ -80,12 +80,44 @@ use crate::frame_rate::Patched;
 /// custom or ultrawide resolution.
 const KEPT_STOCK_MODES: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
 
-/// Returns the primary desktop monitor's `(width, height)` on Windows (even-rounded).
+/// The output size "Native" (`VICTORY_OUTPUT=native`) gives: the primary
+/// monitor's own size in its real pixels (2560x1600 on a 2560x1600 screen
+/// at 200%, where a DPI-unaware process is told 1280x800).
+pub fn native_output() -> Option<(u32, u32)> {
+    primary_monitor_size()
+}
+
+/// The interface fitted to outputs under 2160 lines by the root size
+/// ([`ui_root_scale_for`]) only with `VICTORY_UI_FIT=root`; else by the
+/// `fwui` layout scale ([`ui_scale_for_output`]).
+///
+/// King: with the root size the logo, the menus, the loading screens and
+/// the pause menu were drawn small in the top-left corner (scaled down
+/// twice: 43% of the width at 2560x1440, 2026-12-07), though the HUD, the
+/// phone and the map were right.
+pub fn asked_ui_root() -> bool {
+    std::env::var("VICTORY_UI_FIT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("root"))
+}
+/// Returns the primary desktop monitor's `(width, height)` in its real pixels
+/// on Windows (even-rounded), whatever the process's DPI awareness: a
+/// DPI-unaware process (the title's, see `run.rs`) is told 1280x800 for a
+/// 2560x1600 screen at 200% by `GetSystemMetrics`, and the title then drew
+/// at a quarter of the screen's pixels.
 #[cfg(windows)]
 pub fn primary_monitor_size() -> Option<(u32, u32)> {
+    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    // SAFETY: a zeroed DEVMODEW with its size set; the primary display's current mode.
+    let mode = unsafe {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        (EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) != 0)
+            .then(|| (dm.dmPelsWidth as i32, dm.dmPelsHeight as i32))
+    };
     // SAFETY: plain system metric queries.
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (w, h) = mode.filter(|&(w, h)| w > 0 && h > 0).unwrap_or_else(|| unsafe {
+        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+    });
     if w >= 640 && h >= 360 {
         let w = (w as u32) & !1;
         let h = (h as u32) & !1;
@@ -119,7 +151,7 @@ pub fn asked_output() -> Option<(u32, u32)> {
         return None;
     }
     if trimmed.eq_ignore_ascii_case("native") || trimmed.eq_ignore_ascii_case("auto") {
-        let size = primary_monitor_size();
+        let size = native_output();
         if size.is_none() {
             eprintln!("VIctory: VICTORY_OUTPUT={spec}: could not query primary monitor size");
         }
@@ -1045,7 +1077,10 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
             let pool_bytes = if pixels > 14_000_000 { 0x0c00_0000 } else { 0x0a00_0000 };
             asked.push((&POOL_SIZE, pool_size_code(pool_bytes), format!("{} MiB for {w}x{h}", pool_bytes >> 20)));
         }
-        if pixels > 3840u64 * 2160u64 || w > 3840 || h > 2160 {
+        // King: 2560x1600 overflowed it too (the `int3` at +0x2473e88, 2026-12-07),
+        // so every size outside the title's own modes gets the larger pool.
+        let own_mode = KEPT_STOCK_MODES.contains(&(w, h)) || (w, h) == (1664, 936);
+        if pixels > 3840u64 * 2160u64 || w > 3840 || h > 2160 || !own_mode {
             // Grow the Series X transient render-target alias pool from 710 MiB (0x2c60 pages)
             // to 1024 MiB (0x4000 pages, the exact size of DAT_1475eaee0[16384]) so >4K /
             // 5120-wide render targets do not hit the int3 overflow check at +0x2473e88.
@@ -1057,7 +1092,7 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
         if is_non_16_9(w, h) {
             patch_aspect = true;
         }
-        let root_scale = if own_interface { None } else { ui_root_scale_for(Some(h)) };
+        let root_scale = if own_interface || !asked_ui_root() { None } else { ui_root_scale_for(Some(h)) };
         if let Some(rs) = root_scale {
             let (rw, rh) = ((w as f32 * rs).round() as u32 & !1, (h as f32 * rs).round() as u32 & !1);
             asked.push((&UI_ROOT_SITE, ui_root_code(rw, rh), format!("{rw}x{rh}")));

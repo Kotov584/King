@@ -285,7 +285,8 @@ impl Default for Choices {
             log_stats: false,
             skip_intro: false,
             prepare: false,
-            prompts: 0,
+            // Keyboard key caps, as King is played on keyboard and mouse.
+            prompts: 3,
             kbm: true,
             phone_youtube: false,
             save_profile: String::new(),
@@ -321,7 +322,7 @@ impl Choices {
             return Some("1920\u{00d7}1080 (Series S \u{00b7} Default)".to_owned());
         }
         if key.eq_ignore_ascii_case("native") {
-            let (w, h) = victory_loader::resolution::primary_monitor_size()?;
+            let (w, h) = victory_loader::resolution::native_output()?;
             return (w > 1920 || h > 1080).then(|| format!("Native ({held})"));
         }
         let (w, h) = victory_loader::resolution::parse_output(key)?;
@@ -332,7 +333,7 @@ impl Choices {
     fn chosen_output(&self) -> (u32, u32) {
         let trimmed = self.output.trim();
         if trimmed.eq_ignore_ascii_case("native") {
-            return victory_loader::resolution::primary_monitor_size().unwrap_or((3840, 2160));
+            return victory_loader::resolution::native_output().unwrap_or((3840, 2160));
         }
         victory_loader::resolution::parse_output(trimmed).unwrap_or((3840, 2160))
     }
@@ -443,7 +444,10 @@ impl Choices {
         c.log_stats = on("log_stats", c.log_stats);
         c.skip_intro = on("skip_intro", c.skip_intro);
         c.prepare = on("prepare", c.prepare);
-        if let Some(key) = own.get("prompts")
+        // Files saved before Keyboard became the default (no `prompts_v`)
+        // hold the old default, Auto: those start on Keyboard once.
+        let old_auto = !own.contains_key("prompts_v") && own.get("prompts").is_some_and(|k| k.eq_ignore_ascii_case("auto"));
+        if let Some(key) = own.get("prompts").filter(|_| !old_auto)
             && let Some(pos) = PROMPT_STYLES.iter().position(|(k, _)| k.eq_ignore_ascii_case(key))
         {
             c.prompts = pos;
@@ -498,6 +502,7 @@ impl Choices {
             ("skip_intro", bit(self.skip_intro)),
             ("prepare", bit(self.prepare)),
             ("prompts", prompts),
+            ("prompts_v", "2"),
             ("kbm", bit(self.kbm)),
             ("phone_youtube", bit(self.phone_youtube)),
             ("save_profile", self.save_profile.as_str()),
@@ -972,9 +977,13 @@ mod tests {
         assert_eq!(diag_env["VICTORY_MEM_BREAKDOWN"], "1");
         let skipped = Choices { skip_intro: true, ..Choices::default() }.settings(false);
         assert_eq!(skipped["VICTORY_SKIP_BINK"], "intro");
-        // Button prompts default to Auto (Dynamic) -> VICTORY_PROMPTS=auto,
-        // or pinned to Xbox (unset), PlayStation, or Keyboard.
-        assert_eq!(s["VICTORY_PROMPTS"], "auto");
+        // Button prompts default to Keyboard -> VICTORY_PROMPTS=keyboard,
+        // or Auto (Dynamic), Xbox (unset) or PlayStation.
+        assert_eq!(s["VICTORY_PROMPTS"], "keyboard");
+        // An older file's Auto (the old default) starts on Keyboard once; one saved since keeps Auto.
+        assert_eq!(Choices::read("prompts=auto", "").prompts, 3);
+        assert_eq!(Choices::read("prompts=auto\nprompts_v=2", "").prompts, 0);
+        assert_eq!(Choices::read("prompts=playstation", "").prompts, 2);
         let xb = Choices { prompts: 1, ..Choices::default() }.settings(false);
         assert!(!xb.contains_key("VICTORY_PROMPTS"));
         let ps = Choices { prompts: 2, ..Choices::default() }.settings(false);
