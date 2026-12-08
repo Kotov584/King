@@ -2,7 +2,7 @@
   <img src="apps/victory/assets/logo.png" alt="King" width="420" />
 </p>
 
-King runs your own copy of the title natively on Windows. It is a fork of
+**v0.0.1.** King runs your own copy of the title natively on Windows. It is a fork of
 [ReVIctory](https://github.com/ReTerryDavis/ReVIctory).
 
 > This repository contains no game files, keys or copyrighted assets. Bring your own
@@ -34,6 +34,12 @@ The program is `target\release\king.exe`.
 
 In game: **F1** opens the menu, **F3** shows or hides the stats overlay, and a click
 in the window locks the mouse (**Esc** frees it).
+
+## Performance
+
+Measured on an AMD Radeon RX 9070 XT with an AMD Ryzen 9 9950X3D, at 2560x1600 with the
+**PC High quality** preset and **Performance mode** on, without upscaling and without frame
+generation: **30 to 99 FPS**, depending on the scene.
 
 ## Logs
 
