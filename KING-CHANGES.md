@@ -115,3 +115,19 @@ speech mouths stay still" as a known issue on the RX 9070 XT.
   Only for the 8x8 water tiles larp-amd checked (thread 0 writing 0 and -1, the
   identities of the tile's max and min), on hosts with 64-lane waves.
   `VICTORY_LDS_INIT=thread0` brings back the old behaviour. Translator version 26.
+
+## Less RAM on 32 GB PCs
+
+- The title's streaming heap is all pinned RAM. On a PC with 40 GB of RAM or less
+  it is now Series S's 3,977 MiB instead of the title's 6,236 MiB when
+  `VICTORY_TILE_HEAP_MB` is unset (about 2.2 GiB back). `VICTORY_TILE_HEAP_MB=title` keeps the title's size.
+  (`crates/victory-loader/src/memory_budget.rs`.)
+- The smaller PC's sizes (`residency::limited_host_ram`: 16 MiB shared slabs
+  instead of 64 MiB, smaller spare pools, at most 128 MiB of texture staging a
+  frame) now apply on 32 GiB PCs without `VICTORY_RESIDENCY=1`; the shared slabs
+  had grown to 4 GiB of the PC's memory. The burial lag and pipeline retention stay
+  as before unless `VICTORY_RESIDENCY=1`. `VICTORY_RESIDENCY_LIMITED=0` keeps the
+  larger sizes.
+
+- The stats log now has a `process RAM` line (working set and private commit) every
+  5 s beside the video memory line.

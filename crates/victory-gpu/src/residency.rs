@@ -115,9 +115,14 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
 
 pub(crate) fn limited_host_ram() -> bool {
     static LIMITED: OnceLock<bool> = OnceLock::new();
-    *LIMITED.get_or_init(|| {
-        on() && (std::env::var_os("VICTORY_RESIDENCY_LIMITED").is_some_and(|v| v == "1")
-            || memory_status().is_some_and(|s| s.ullTotalPhys <= 32 * GIB))
+    // King: the smaller PC's sizes (16 MiB shared slabs, smaller spare pools,
+    // at most 128 MiB of texture staging a frame) without `VICTORY_RESIDENCY=1`
+    // too: on a 32 GiB PC 64 MiB slabs held 4 GiB of the PC's memory.
+    // `VICTORY_RESIDENCY_LIMITED=0` keeps the larger sizes.
+    *LIMITED.get_or_init(|| match std::env::var("VICTORY_RESIDENCY_LIMITED").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => memory_status().is_some_and(|s| s.ullTotalPhys <= 32 * GIB),
     })
 }
 

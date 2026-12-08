@@ -76,6 +76,11 @@ fn process_memory() -> (u64, u64) {
     (c.WorkingSetSize as u64, c.PagefileUsage as u64)
 }
 
+/// [`process_memory`] for the memory lines (`crate::vram`).
+pub(crate) fn process_memory_pub() -> (u64, u64) {
+    process_memory()
+}
+
 /// CPU brand name from CPUID (`0x80000002..=0x80000004`), trimmed.
 fn cpu_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();

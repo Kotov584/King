@@ -248,7 +248,8 @@ fn release_unasked_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| match std::env::var_os("VICTORY_PSO_RELEASE_UNASKED") {
         Some(v) => v != "0",
-        None => crate::residency::limited_host_ram(),
+        // (King: only with `VICTORY_RESIDENCY=1`: pipelines made again mid-drive are stutters.)
+        None => crate::residency::on() && crate::residency::limited_host_ram(),
     })
 }
 

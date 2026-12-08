@@ -958,6 +958,16 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
     if !victory_core::logging::stats_enabled() {
         return;
     }
+    {
+        // King: the process's own RAM beside the card's, for measuring memory cuts.
+        let (working, private) = crate::host::panel::process_memory_pub();
+        tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
+            working_set_mb = working >> 20,
+            private_mb = private >> 20,
+            "process RAM: working set and private commit"
+        );
+    }
     let rest_parts = rest_split(rest, used, crate::ledger::on().then(|| crate::ledger::totals()[0]));
     tracing::info!(
         target: victory_core::logging::STATS_TARGET,

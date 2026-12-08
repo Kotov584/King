@@ -935,7 +935,8 @@ pub(crate) fn drain_retired_for_test() {
 pub(crate) fn bury_lag() -> u64 {
     static LAG: OnceLock<u64> = OnceLock::new();
     *LAG.get_or_init(|| {
-        let default = if crate::residency::limited_host_ram() { 16 } else { 64 };
+        // (King: 16 only with `VICTORY_RESIDENCY=1`; the smaller sizes are on by default on 32 GiB PCs now, this lag stays.)
+        let default = if crate::residency::on() && crate::residency::limited_host_ram() { 16 } else { 64 };
         std::env::var("VICTORY_BURY_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
     })
 }

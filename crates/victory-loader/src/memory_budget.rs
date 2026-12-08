@@ -32,7 +32,12 @@ pub const SERIES_X_TILE_HEAP_MB: u64 = 6236;
 /// range (said why).
 #[cfg(windows)]
 pub fn asked_tile_heap_mb() -> Option<u64> {
-    let spec = std::env::var("VICTORY_TILE_HEAP_MB").ok()?;
+    let Ok(spec) = std::env::var("VICTORY_TILE_HEAP_MB") else {
+        return low_ram_default(installed_ram_gb());
+    };
+    if matches!(spec.trim(), "title" | "off" | "0") {
+        return None;
+    }
     let mb = parse_tile_heap_mb(&spec);
     if mb.is_none() {
         tracing::warn!(
@@ -42,6 +47,32 @@ pub fn asked_tile_heap_mb() -> Option<u64> {
         );
     }
     mb
+}
+
+/// King: the heap's size on a PC with 32 GB of RAM or less when
+/// `VICTORY_TILE_HEAP_MB` is unset. The whole heap is pinned RAM, and with
+/// the title's 6,236 MiB a 32 GB PC ran out of room for everything else.
+/// Series S's own 3,977 MiB, the size the title is made to run with; it gives back about 2.2 GiB.
+/// `VICTORY_TILE_HEAP_MB=title` keeps the title's own size.
+pub const LOW_RAM_TILE_HEAP_MB: u64 = 3977;
+
+/// [`LOW_RAM_TILE_HEAP_MB`] on a PC with `gb` GiB of RAM (0: not known) up to 40.
+pub(crate) fn low_ram_default(gb: u64) -> Option<u64> {
+    (gb > 0 && gb <= 40).then_some(LOW_RAM_TILE_HEAP_MB)
+}
+
+/// Installed RAM in GiB, rounded (0 if Windows does not say).
+#[cfg(windows)]
+fn installed_ram_gb() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return 0;
+    }
+    (m.ullTotalPhys + (512 << 20)) >> 30
 }
 
 /// The size in `spec`, if it is whole MiB in range.
@@ -102,6 +133,14 @@ mod tests {
         assert_eq!(parse_tile_heap_mb("6237"), None);
         assert_eq!(parse_tile_heap_mb(""), None);
         assert_eq!(parse_tile_heap_mb("big"), None);
+    }
+
+    #[test]
+    fn a_32_gb_pc_gets_the_smaller_heap() {
+        assert_eq!(low_ram_default(32), Some(LOW_RAM_TILE_HEAP_MB));
+        assert_eq!(low_ram_default(16), Some(LOW_RAM_TILE_HEAP_MB));
+        assert_eq!(low_ram_default(64), None);
+        assert_eq!(low_ram_default(0), None);
     }
 
     #[test]
