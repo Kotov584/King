@@ -183,10 +183,13 @@ pub fn check_status() -> Result<()> {
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
 
+    // Listed in the ready-made list but not merged yet: the warm merges and
+    // makes them.
+    let pending = crate::shipped::pending(&dir);
     let used_total = keys.iter().filter(|k| early.contains(k.as_str()) && !bad.contains(k.as_str())).count();
     let used_missing = select_pipelines(&keys, &done, &bad, &early, false, true, None).len();
-    let known_total = keys.iter().filter(|k| !bad.contains(k.as_str())).count();
-    let known_missing = select_pipelines(&keys, &done, &bad, &early, false, false, None).len();
+    let known_total = keys.iter().filter(|k| !bad.contains(k.as_str())).count() + pending;
+    let known_missing = select_pipelines(&keys, &done, &bad, &early, false, false, None).len() + pending;
 
     println!(
         "CACHE_STATUS shaders_fresh={} shaders_any={} shaders_count={} used_total={} used_missing={} known_total={} known_missing={} fp={}",
@@ -198,6 +201,17 @@ pub fn check_status() -> Result<()> {
         known_total,
         known_missing,
         fingerprint
+    );
+    Ok(())
+}
+
+/// `king warm --export-list FILE`: the ready-made list from the book.
+pub fn export_list(out: &Path) -> Result<()> {
+    let dir = folder()?;
+    let n = known::list::export(&dir, out).with_context(|| format!("writing {}", out.display()))?;
+    println!(
+        "{n} pipelines written to {} (keys, shader hashes and graphics state; no shader code). Put it beside king.exe.",
+        out.display()
     );
     Ok(())
 }
@@ -234,6 +248,10 @@ pub fn run(
         return make(&dir, &these, threads);
     }
     let began = Instant::now();
+    // The ready-made list first, so this warm makes every pipeline it names.
+    if let Err(e) = crate::shipped::merge(&dir) {
+        println!("warning: the ready-made pipeline list was not merged: {e:#}");
+    }
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
     if !known::has_host_device() {
         let asked_adapter = std::env::var("VICTORY_D3D12_ADAPTER").unwrap_or_default();

@@ -105,7 +105,8 @@ const PC_QUALITY: Set = &[
         "directionalShadowQuality=1,localShadowQuality=1,volumetricsQuality=2,volumetricsRaymarchQuality=0,waterQuality=2,decalQuality=1,computeScratchQuality=1",
     ),
     ("VICTORY_SMALL_CULL", "1.35"),
-    ("VICTORY_LOD_SCALE", "0.85"),
+    // No VICTORY_LOD_SCALE: 0.85 pulled level-of-detail in closer and showed
+    // as low-detail, artifacting scenery in the distance (2026-12-08).
 ];
 const FAST_SOFT: Set =
     &[("VICTORY_INDIRECT_BATCH_WIDE", "1"), ("VICTORY_CLAMP_SCAN", "1"), ("VICTORY_JOIN_SEND", "1")];
@@ -644,7 +645,8 @@ impl Choices {
         if self.performance_mode {
             // Remove PC_QUALITY's hardcoded VICTORY_TITLE_QUALITY binary lock so
             // Performance mode can apply the full Low preset cleanly at startup
-            // while keeping VICTORY_SMALL_CULL / VICTORY_LOD_SCALE and leaving
+            // (water and far-detail levels excepted, see victory-hle's
+            // `kept_by_performance_mode`) while keeping VICTORY_SMALL_CULL and leaving
             // live F1 Graphics edits unlocked. Explicit overrides in `self.extra`
             // still apply below.
             out.remove("VICTORY_TITLE_QUALITY");
@@ -917,7 +919,8 @@ mod tests {
         assert_eq!(opt["VICTORY_RT_PRESET"], "nort");
         assert_eq!(opt["VICTORY_INPLACE"], "1");
         assert_eq!(opt["VICTORY_SMALL_CULL"], "1.35");
-        assert_eq!(opt["VICTORY_LOD_SCALE"], "0.85");
+        // Full-distance LOD: PC quality no longer pulls level-of-detail in.
+        assert!(!opt.contains_key("VICTORY_LOD_SCALE"));
         // Performance mode is on by default: sets VICTORY_PERFORMANCE_MODE=1 and
         // drops PC_QUALITY's hardcoded VICTORY_TITLE_QUALITY binary lock so the Low
         // preset applies cleanly across all knobs while staying live-editable in F1.

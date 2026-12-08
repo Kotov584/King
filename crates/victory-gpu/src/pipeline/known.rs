@@ -31,6 +31,7 @@ use windows::core::PCSTR;
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+pub mod list;
 mod writer;
 
 const SHADERS: &str = "known-shaders.bin";

@@ -201,13 +201,28 @@ fn performance_mode_on() -> bool {
     std::env::var("VICTORY_PERFORMANCE_MODE").is_ok_and(|v| v.trim() == "1")
 }
 
+/// Whether the startup Performance-mode preset leaves `name` at the title's
+/// own (Series X) level. Dropping the water levels to 0 gave milky water with
+/// no sky reflection, and dropping terrain, tree, imposter, texture and mirror
+/// levels gave blurry, artifact-ridden distant detail, for little frame time
+/// saved. The user can still lower them by hand in the F1 Graphics menu.
+fn kept_by_performance_mode(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("water")
+        || matches!(
+            name,
+            "terrainQuality" | "terrainShadowQuality" | "treeQuality" | "imposterQuality" | "textureQuality" | "mirrorQuality"
+        )
+}
+
 /// Builds the knob changes for the Graphics menu's Low (`Performance`, tier 0)
 /// preset against `now` (`directionalShadowQuality=1` = 1280 px Low; every
-/// other non-`taa` knob `= 0`), skipping knobs already at their target value.
+/// other non-`taa` knob `= 0`), skipping knobs already at their target value
+/// and the water / far-detail knobs Performance mode keeps
+/// ([`kept_by_performance_mode`]). Used only by the automatic startup apply.
 fn low_preset_changes(now: &[u32]) -> Vec<(&'static str, u32)> {
     let mut changes = Vec::new();
     for (k, &live) in KNOBS.iter().zip(now.iter()) {
-        if k.name == taa::TAA {
+        if k.name == taa::TAA || kept_by_performance_mode(k.name) {
             continue;
         }
         let target = if k.name == "directionalShadowQuality" { 1 } else { 0 };
@@ -585,8 +600,16 @@ mod tests {
         // every other non-TAA knob -> 0, and `taa` is never touched.
         let high = vec![2u32; KNOBS.len()];
         let changes = low_preset_changes(&high);
-        assert_eq!(changes.len(), KNOBS.len() - 1);
+        let kept = KNOBS.iter().filter(|k| kept_by_performance_mode(k.name)).count();
+        // 6 water levels + terrain, terrain shadow, tree, imposter, texture, mirror.
+        assert_eq!(kept, 12);
+        assert_eq!(changes.len(), KNOBS.len() - 1 - kept);
         assert!(!changes.iter().any(|(name, _)| *name == taa::TAA));
+        // Water and far detail keep the title's own levels.
+        for name in ["waterQuality", "waterReflectionQuality", "waterRefractionQuality", "terrainQuality", "treeQuality", "imposterQuality", "textureQuality", "mirrorQuality"] {
+            assert!(!changes.iter().any(|(n, _)| *n == name), "{name} must not be lowered");
+        }
+        assert!(changes.contains(&("volumetricsQuality", 0)));
         assert!(changes.contains(&("directionalShadowQuality", 1)));
         for &(name, val) in &changes {
             if name == "directionalShadowQuality" {

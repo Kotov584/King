@@ -22,6 +22,8 @@ mod replay;
 mod rpf_scan;
 mod run;
 mod shader;
+#[cfg(windows)]
+mod shipped;
 mod translate;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod uma_hooks;
@@ -378,6 +380,12 @@ enum Command {
         /// Report shader & pipeline cache freshness and exit.
         #[arg(long, hide = true)]
         check: bool,
+        /// Write every pipeline known so far as the ready-made list King
+        /// ships beside the executable (`king-pipelines.bin`), and exit. It
+        /// holds pipeline keys, shader hashes and graphics state only: no
+        /// shader code.
+        #[arg(long, value_name = "FILE")]
+        export_list: Option<PathBuf>,
         /// Emit machine-readable `PROGRESS` lines for the launcher UI.
         #[arg(long, hide = true)]
         progress: bool,
@@ -608,9 +616,12 @@ fn main() -> Result<()> {
             save_library,
             threads,
             check,
+            export_list,
             progress,
         } => {
-            if check {
+            if let Some(out) = export_list {
+                warm::export_list(&out)
+            } else if check {
                 warm::check_status()
             } else {
                 warm::run(

@@ -95,17 +95,14 @@ pub fn requested() -> bool {
 /// Whether live hardware ray tracing starts enabled at boot (`VICTORY_HW_RT=1`,
 /// vs `VICTORY_HW_RT=standby` which arms DXR 1.1 but starts paused).
 ///
-/// King: under `standby` the last F5 / F1 choice is kept between runs
-/// (`hw_rt` in the overlay's settings), on when none was made yet: the
-/// stand-in lit open water and sky with a washed-out haze (2026-12-07, an
-/// RX 9070 XT at 2560x1600), where ray tracing looked right at the same
-/// frame rate.
+/// King: `standby` (the launcher's Ray Tracing unchecked) starts with ray
+/// tracing on; F5 / F1 turn it off for the rest of that run only. Measured
+/// 2026-12-08 (RX 9070 XT, 2560x1600, same spot, F5 back to back): 49 fps
+/// with it on and 49-50 with it off, since the title's indirect-light passes
+/// run either way; off, the stand-in left shaded sides near black, foliage
+/// red-tinted and bright blocks along the shoreline.
 pub(crate) fn live_at_start() -> bool {
-    let (on, live) = parse_hw_rt_env(std::env::var("VICTORY_HW_RT").ok().as_deref());
-    if !on || live {
-        return live;
-    }
-    crate::overlay::saved("hw_rt").is_none_or(|v| v.trim() != "0")
+    parse_hw_rt_env(std::env::var("VICTORY_HW_RT").ok().as_deref()).0
 }
 
 /// Whether per-frame dynamic BLAS `PERFORM_UPDATE` refits are enabled
@@ -193,7 +190,6 @@ pub(crate) fn toggle_live() -> Option<bool> {
     let next = !live_enabled();
     crate::live::HW_RT.set(next);
     apply_live();
-    crate::overlay::save("hw_rt", if next { "1" } else { "0" });
     Some(next)
 }
 

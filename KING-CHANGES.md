@@ -131,3 +131,57 @@ speech mouths stay still" as a known issue on the RX 9070 XT.
 
 - The stats log now has a `process RAM` line (working set and private commit) every
   5 s beside the video memory line.
+
+## Ready-made pipeline list (2026-12-08)
+
+- King can ship a list of every pipeline the title creates beside `king.exe`
+  (`king-pipelines.bin`). Before each warm it is merged into the cache folder's
+  book (`known-pipelines.bin`), so the one warm at first launch (or after a driver
+  or translator change) makes all of them, not only those of places already driven
+  to. (`crates/victory-gpu/src/pipeline/known/list.rs`, `apps/victory/src/shipped.rs`.)
+- The list holds pipeline keys, shader hashes and graphics state only. The shader
+  code is taken from the player's own game files during the merge (as `king shaders`
+  finds it), so no game code is shipped. Pipelines whose shaders are not found there
+  are left out and made as before; the game files are not searched again for the
+  same list.
+- Make it from a full book: `king warm --export-list king-pipelines.bin`, and put it
+  beside `king.exe`. `*.bin` is ignored by git, so it never ends up in the repository.
+  `VICTORY_PIPELINE_LIST` names another file (`0`: none).
+- `king warm --check` counts listed pipelines not merged yet as missing, so the
+  launcher's Play warms first when a new list arrives.
+- Not checked on Windows: the new code was type-checked and its tests run on Linux
+  in a stand-in crate; the Windows build and the warm itself were not run.
+
+## Ray tracing off by default (2026-12-08)
+
+- With the launcher's Ray Tracing box unchecked on a DXR 1.1 card, runs started
+  with hardware ray tracing on anyway: `standby` restored the last F5 choice and
+  turned it on when none had been made. It now always starts off; F5 / F1 turn it
+  on for that run only. (`crates/victory-gpu/src/hwrt.rs`, `live_at_start`.)
+- `VICTORY_RT_PRESET=nort` stays dropped under `standby`. Keeping it (tried
+  2026-12-08) gave grey, washed-out lighting and blue smears in the sky once ray
+  tracing was turned on mid-run: the preset is made for runs that never trace.
+  So with the box unchecked the title's indirect-light passes still run against an
+  empty structure, and F5 off saves little frame time.
+- Not changed: neither touches the shader translator, so no re-warm.
+
+## Performance mode keeps water and far detail (2026-12-08)
+
+- Performance mode's startup Low preset no longer lowers the water levels (all six
+  `water*` knobs), `terrainQuality`, `terrainShadowQuality`, `treeQuality`,
+  `imposterQuality`, `textureQuality` or `mirrorQuality`: they keep the title's own
+  Series X levels. At 0 the water was milky with no sky reflections and distant
+  scenery was low-detail and artifacting. The other levels (volumetrics, shadows,
+  GI, particles, hair, ...) still drop to Low. The F1 Graphics menu can still lower
+  any of them by hand. (`crates/victory-hle/src/title_settings.rs`,
+  `kept_by_performance_mode`.)
+- PC quality no longer sets `VICTORY_LOD_SCALE=0.85`, so level-of-detail is no
+  longer pulled in closer. `VICTORY_SMALL_CULL=1.35` is unchanged.
+  (`apps/victory/src/launcher/choices.rs`, `PC_QUALITY`.)
+
+## Ray tracing back on at start (2026-12-08, later)
+
+- Runs start with ray tracing on again (`hwrt::live_at_start`); F5 / F1 turn it
+  off for that run. Turning it off saved no frame time (49 against 49-50 fps at the
+  same spot), and without it shaded sides went near black, foliage red-tinted and
+  bright blocks showed along shorelines.

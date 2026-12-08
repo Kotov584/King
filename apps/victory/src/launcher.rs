@@ -896,6 +896,11 @@ pub(super) fn dxr11_supported(adapter: &str) -> bool {
 /// unchecked on a DXR 1.1 GPU, so live in-game RT toggling (`F5` / `F1 -> Graphics`)
 /// works without restarting. Respects explicit `VICTORY_HW_RT` / `VICTORY_RT_PRESET`
 /// overrides in `c.extra` and leaves non-DXR-1.1 GPUs on classic No-RT.
+/// King: the run starts with ray tracing off (`hwrt::live_at_start`). The
+/// automatic `VICTORY_RT_PRESET=nort` is still dropped: it is made for runs
+/// that never trace (its smaller indirect-light cache and zeroed far traces),
+/// and kept with live ray tracing turned on mid-run it left grey, washed-out
+/// lighting and blue smears in the sky (2026-12-08, RX 9070 XT).
 fn apply_dxr11_standby(env: &mut BTreeMap<String, (String, String)>, c: &Choices, has_dxr11: bool) {
     if !has_dxr11 || c.ray_tracing || env.contains_key("VICTORY_HW_RT") {
         return;
@@ -908,9 +913,7 @@ fn apply_dxr11_standby(env: &mut BTreeMap<String, (String, String)>, c: &Choices
         "VICTORY_HW_RT".to_owned(),
         ("VICTORY_HW_RT".to_owned(), "standby".to_owned()),
     );
-    // Drop the automatic `VICTORY_RT_PRESET=nort` from GPU optimizations so
-    // toggling RT on live in-game gets full RT shadows and far GI, while still
-    // honoring an explicit `VICTORY_RT_PRESET` typed in Extra Settings.
+    // An explicit `VICTORY_RT_PRESET` typed in Extra Settings is kept.
     if !user_extra.contains_key("VICTORY_RT_PRESET") {
         env.remove("VICTORY_RT_PRESET");
     }
