@@ -1680,7 +1680,7 @@ mod host {
         XInputSetState,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        ClipCursor, GetCursorPos, GetForegroundWindow, GetWindowInfo, GetWindowThreadProcessId,
+        ClipCursor, GetClipCursor, GetCursorPos, GetForegroundWindow, GetWindowInfo, GetWindowThreadProcessId,
         HTCLIENT, PostMessageW, SetCursorPos, WINDOWINFO, WM_MOUSEMOVE, WM_SETCURSOR,
     };
 
@@ -1752,6 +1752,9 @@ mod host {
         menu_key_was_down: bool,
         /// A menu the menu key opened is up: clicks go to it, not the lock.
         menu_up: bool,
+        /// King: mouse look was locked when the window lost the focus; it
+        /// locks again when the focus comes back, without a click.
+        relock_on_focus: bool,
         anchor: (i32, i32),
         mouse_last_poll: Option<Instant>,
         mouse_look: MouseLook,
@@ -1766,7 +1769,7 @@ mod host {
 
     impl Host {
         fn clip_cursor(&mut self, rect: (i32, i32, i32, i32)) {
-            if rect.2 <= rect.0 || rect.3 <= rect.1 || self.clipped_rect == Some(rect) {
+            if rect.2 <= rect.0 || rect.3 <= rect.1 {
                 return;
             }
             let r = RECT {
@@ -1775,6 +1778,19 @@ mod host {
                 right: rect.2,
                 bottom: rect.3,
             };
+            if self.clipped_rect == Some(rect) {
+                // King: Windows drops the confinement on its own (another
+                // window coming up, a notification, the secure desktop); a
+                // pointer let out then clicks outside and takes the focus.
+                // Confine it again whenever the system's clip is not ours.
+                let mut now = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                // SAFETY: valid pointer to a RECT.
+                let same = unsafe { GetClipCursor(&mut now) } != 0
+                    && (now.left, now.top, now.right, now.bottom) == rect;
+                if same {
+                    return;
+                }
+            }
             // SAFETY: valid pointer to an initialized RECT in screen coordinates.
             if unsafe { ClipCursor(&r) } != 0 {
                 self.clipped_rect = Some(rect);
@@ -1998,6 +2014,9 @@ mod host {
                 return PadState::default();
             }
             let Some(hwnd) = foreground_window() else {
+                if self.mouse_locked {
+                    self.relock_on_focus = true;
+                }
                 self.disarm_mouse(None, "focus lost");
                 return PadState::default();
             };
@@ -2028,10 +2047,12 @@ mod host {
 
             // Esc (0x1B) or the bound Pause key opens the pause menu and frees
             // the mouse so the user is never trapped in mouse-look mode.
+            // King: on the press, not while held: a held P or Esc no longer
+            // undoes a lock made by a click or F2 while it is down.
             let bindings = victory_core::bindings::current();
-            if self.mouse_locked
-                && (key_down(0x1B) || bindings.held(Action::Pause, |vk| key_down(i32::from(vk))))
-            {
+            let menu_key = key_down(0x1B) || bindings.held(Action::Pause, |vk| key_down(i32::from(vk)));
+            let menu_pressed = menu_key && !self.menu_key_was_down;
+            if self.mouse_locked && menu_pressed {
                 self.set_mouse_locked(false, Some(hwnd));
                 self.just_locked = false;
                 self.mouse_look.reset();
@@ -2054,15 +2075,23 @@ mod host {
             // PC games (`VICTORY_CLICK_LOCK=0`: F2 / `~` only). Not while a
             // menu the menu key opened is up (the title's menus take clicks):
             // the next press of that key, which closes it, allows it again.
-            let menu_key = key_down(0x1B) || bindings.held(Action::Pause, |vk| key_down(i32::from(vk)));
             if self.mouse_locked {
                 self.menu_up = false;
-            } else if menu_key && !self.menu_key_was_down {
+            } else if menu_pressed {
                 self.menu_up = !self.menu_up;
             }
             self.menu_key_was_down = menu_key;
             let lmb_down = key_down(0x01);
             let inside = pos.x >= c_left && pos.x < c_right && pos.y >= c_top && pos.y < c_bottom;
+            // King: back from another window (Alt+Tab, a notification) to
+            // play that had mouse look locked: lock it again at once.
+            if std::mem::take(&mut self.relock_on_focus) && !self.mouse_locked && !self.menu_up && inside && click_lock() {
+                self.set_mouse_locked(true, Some(hwnd));
+                self.just_locked = true;
+                self.mouse_look.reset();
+                self.lmb_was_down = lmb_down;
+                tracing::info!("mouse look locked (focus back)");
+            }
             if !self.mouse_locked && lmb_down && !self.lmb_was_down && inside && !self.menu_up && click_lock() {
                 self.set_mouse_locked(true, Some(hwnd));
                 self.just_locked = true;

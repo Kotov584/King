@@ -4803,7 +4803,7 @@ impl State {
         }
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
-            && crate::ambient::on()
+            && crate::ambient::wanted_after(role)
             && self.ambient(list, p, role, [x, y, z])
         {
             self.host_pipeline = 0;
@@ -7464,7 +7464,7 @@ impl State {
             self.buffers_written();
             // The reflections' resolve runs indirectly (`crate::ambient`).
             if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
-                && crate::ambient::on()
+                && crate::ambient::wanted_after(role)
                 && self.ambient(list, p, role, [0, 0, 0])
             {
                 self.host_pipeline = 0;

@@ -933,24 +933,31 @@ pub(crate) mod counts {
 }
 
 /// A worker: runs the next read of the most deserving queue.
-/// Threads that run requests: one per logical processor, or
-/// `VICTORY_DSTORAGE_WORKERS`.
+/// Threads that run requests: one per two logical processors (at least 4),
+/// or `VICTORY_DSTORAGE_WORKERS`. King, 2026-12-07: one per logical
+/// processor (32 on a 9950X3D) left 3 frames over 50 ms in every 5 s of heavy
+/// streaming even below normal priority; half of them leave the title's
+/// threads whole cores.
 fn workers() -> usize {
     std::env::var("VICTORY_DSTORAGE_WORKERS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(4)))
 }
 
-/// Whether the workers run below normal priority (`VICTORY_DSTORAGE_PRIORITY=below`).
+/// Whether the workers run below normal priority (`VICTORY_DSTORAGE_PRIORITY`:
+/// `below`, the default, or `normal`).
 /// The console inflates in hardware beside the CPU; here a worker per
 /// processor inflating zlib at world entry (4 GB in ten seconds, 14-20 ms a
 /// request) took the processors from the title's own threads. Below normal
 /// they still take every processor the title leaves idle.
+/// King: the default since 2026-12-07. In a play log at 2560x1600, 5 s
+/// windows streaming over 1000 reads a second had 3.9 frames over 50 ms
+/// each, against under 1 at fewer reads.
 fn workers_below() -> bool {
     static BELOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *BELOW.get_or_init(|| std::env::var("VICTORY_DSTORAGE_PRIORITY").is_ok_and(|v| v.trim() == "below"))
+    *BELOW.get_or_init(|| !std::env::var("VICTORY_DSTORAGE_PRIORITY").is_ok_and(|v| v.trim() == "normal"))
 }
 
 /// `VICTORY_DSTORAGE_ORDER`: in which order the workers start the reads of

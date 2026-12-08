@@ -697,24 +697,30 @@ extern "system" fn window_proc(
             unsafe { wm::SetCursor(std::ptr::null_mut()) };
             return 1;
         }
-        if CURSOR_HIDDEN.swap(false, Ordering::Relaxed) {
-            // SAFETY: let the title's procedure restore its cursor first; if it
-            // leaves none set, fall back to the standard arrow.
-            let res = unsafe {
-                let title = wm::GetPropW(hwnd, TITLE_PROC);
-                let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
-                wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
-            };
-            // SAFETY: runs on this window's UI thread; restores the standard
-            // arrow cursor if the title's window procedure left none set.
-            unsafe {
-                if wm::GetCursor().is_null() {
-                    let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
-                    wm::SetCursor(arrow);
-                }
+        CURSOR_HIDDEN.store(false, Ordering::Relaxed);
+        // SAFETY: let the title's procedure set its cursor first; if it
+        // leaves none set, or a busy one, fall back to the standard arrow.
+        let res = unsafe {
+            let title = wm::GetPropW(hwnd, TITLE_PROC);
+            let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
+            wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+        };
+        // SAFETY: runs on this window's UI thread; system cursors are shared
+        // and need no freeing.
+        unsafe {
+            // King: the title's window kept the busy cursor (loading) over
+            // the picture long after it took input; it never shows one of
+            // its own on PC, so a busy one is always replaced.
+            let now = wm::GetCursor();
+            let wait = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_WAIT);
+            let starting = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_APPSTARTING);
+            if now.is_null() || now == wait || now == starting {
+                let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
+                wm::SetCursor(arrow);
+                return 1;
             }
-            return res;
         }
+        return res;
     }
     // SAFETY: the procedure `hook` stored, called the way the system would.
     unsafe {

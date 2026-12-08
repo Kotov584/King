@@ -814,12 +814,36 @@ fn amd_hang_left_out(shaders: &[Arc<Shader>]) -> bool {
     !force_on && !victory_shader::emit::nvidia_mode() && shaders.iter().any(|s| AMD_HANG.contains(&s.hash.as_str()))
 }
 
+/// King: a copy of each left-out [`AMD_HANG`] shader, as the title gave it
+/// (`.cdxil`) and as translated (`.dxil`), in `%LOCALAPPDATA%\King\shader-dump`
+/// (once a run), so what it does can be read with
+/// `scripts\shader-replace.ps1 -Disasm <hash>` without dumping every shader.
+fn save_amd_hang(shaders: &[Arc<Shader>]) {
+    static DONE: OnceLock<()> = OnceLock::new();
+    DONE.get_or_init(|| {
+        let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+        let dir = std::path::PathBuf::from(base).join("King").join("shader-dump");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        for s in shaders.iter().filter(|s| AMD_HANG.contains(&s.hash.as_str())) {
+            let stem = format!("{}.{}", s.hash, s.stage);
+            let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &s.container);
+            if let Some(t) = s.translated() {
+                let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+            }
+            tracing::info!(hash = %s.hash, dir = %dir.display(), "left-out shader saved for reading");
+        }
+    });
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     let listed = leave_out();
     if !listed.is_empty() && shaders.iter().any(|s| listed.contains(&s.hash)) {
         return Some("named in VICTORY_LEAVE_OUT");
     }
     if amd_hang_left_out(shaders) {
+        save_amd_hang(shaders);
         return Some("hangs AMD's driver (the card is removed after it is made; VICTORY_AMD_HANG_SHADERS=1 runs it)");
     }
     if water_light_left_out(shaders) {

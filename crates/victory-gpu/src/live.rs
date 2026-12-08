@@ -129,6 +129,7 @@ fn hw_rt_at_start() -> bool {
 fn hw_rt_changed() {
     #[cfg(windows)]
     crate::hwrt::apply_live();
+    crate::overlay::save("hw_rt", if HW_RT.get() { "1" } else { "0" });
 }
 
 /// The stand-in's level for the indirect light (`crate::ambient`): the

@@ -1833,6 +1833,37 @@ void clear_air_ext(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
+#ifdef CLEAN_RT
+// King: with hardware ray tracing on, the title's resolved diffuse light
+// (R9G9B9E5 in R32_UINT) came out magenta on foliage (green near zero). Only
+// pixels `garbage_refl` names are rewritten, from the mean of their clean
+// 3x3 neighbours (never rewritten here, so no thread reads another's write),
+// or a neutral of their own energy when none is clean.
+RWTexture2D<uint> rt_light : register(u0);
+[RootSignature(RS_EXT)]
+[numthreads(8, 8, 1)]
+void clean_rt(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    int2 p = int2(at.xy);
+    float3 c = unpack(rt_light[p]);
+    if (!garbage_refl(c)) return;
+    float3 sum = 0.0;
+    float n = 0.0;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int2 q = clamp(p + int2(dx, dy), int2(0, 0), int2(width, height) - 1);
+            float3 o = unpack(rt_light[q]);
+            if (!garbage_refl(o)) { sum += o; n += 1.0; }
+        }
+    }
+    // A whole tree is often magenta: keep about its brightness, as a
+    // slightly green neutral (what foliage bounces), not its hue.
+    float3 own = ok3(c) ? 0.3 * (max(c.r, 0.0) + max(c.b, 0.0)) * float3(0.9, 1.0, 0.8) : 0.0;
+    float3 fixed_c = n > 0.0 ? sum / n : own;
+    rt_light[p] = pack(fixed_c);
+}
+#endif
+
 #if defined(SECONDARY_U32) || defined(SECONDARY_F32) || defined(SECONDARY_F16)
 // Secondary views (`CS_ApplyProbeIrradiance`: pause menu, wardrobe, mirrors).
 float3 secondary_shade(int2 p, float3 was) {

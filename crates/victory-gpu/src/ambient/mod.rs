@@ -357,6 +357,19 @@ pub(crate) fn on() -> bool {
     set() != Set::Off && !crate::pipeline::rays_found()
 }
 
+/// King: with hardware ray tracing on, whether the title's resolved diffuse
+/// light is cleaned of magenta (`clean_rt`; `VICTORY_RT_CLEAN=0`: not).
+pub(crate) fn rt_clean_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RT_CLEAN").is_none_or(|v| v != "0")) && crate::hwrt::active()
+}
+
+/// Whether `role`'s dispatch gets a pass after it: the stand-in's, or the
+/// ray-traced light's cleaning.
+pub(crate) fn wanted_after(role: Role) -> bool {
+    on() || (matches!(role, Role::Resolve { .. }) && rt_clean_on())
+}
+
 const REFLECT_DEFAULT: f32 = 1.0;
 
 fn reflect_parse(set: Option<&str>) -> f32 {
@@ -669,6 +682,7 @@ struct Pass {
     cache_depth: ID3D12PipelineState,
     laser: ID3D12PipelineState,
     particle: ID3D12PipelineState,
+    clean_rt: ID3D12PipelineState,
     cells: ID3D12Resource,
     points: ID3D12Resource,
     stats: ID3D12Resource,
@@ -850,6 +864,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
             cache_depth,
             laser,
             particle,
+            clean_rt,
         ],
     ) = pipelines_from(device, SOURCE_EXT, [
         ("PLACE_EXT", s!("place_ext")),
@@ -869,6 +884,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         ("CACHE_DEPTH", s!("cache_depth")),
         ("LASER", s!("march_laser")),
         ("PARTICLE", s!("collide_particles")),
+        ("CLEAN_RT", s!("clean_rt")),
     ])?;
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
@@ -901,6 +917,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         cache_depth,
         laser,
         particle,
+        clean_rt,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
         stats: made(256)?,
@@ -998,6 +1015,49 @@ pub(crate) struct Views {
     pub(crate) flags: u32,
 }
 
+/// King: with hardware ray tracing on, rewrites the magenta pixels of the
+/// title's resolved diffuse light (`clean_rt` in `hlsl_ext`).
+fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
+    if views.format != 42 || views.size[0] == 0 || views.size[1] == 0 {
+        return false;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::info!(size = ?views.size, "ray-traced diffuse light: magenta pixels cleaned (VICTORY_RT_CLEAN)");
+    });
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    list.keep(&pass.stats);
+    list.keep(&pass.skies);
+    list.keep(&pass.extra);
+    let l = &list.list;
+    let mut words = [0u32; 16];
+    words[6] = views.size[0];
+    words[7] = views.size[1];
+    // SAFETY: an open list with the title's view heap set; the buffers bound
+    // are kept alive above.
+    unsafe {
+        uav_barrier(l);
+        let s = l.quiet();
+        s.SetComputeRootSignature(&pass.ext_root);
+        s.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
+        s.SetComputeRootDescriptorTable(1, views.depth);
+        s.SetComputeRootDescriptorTable(2, views.depth);
+        s.SetComputeRootDescriptorTable(3, views.depth);
+        s.SetComputeRootDescriptorTable(4, views.image);
+        s.SetComputeRootDescriptorTable(5, views.image);
+        s.SetComputeRootUnorderedAccessView(6, pass.cells.GetGPUVirtualAddress());
+        s.SetComputeRootUnorderedAccessView(7, pass.points.GetGPUVirtualAddress());
+        s.SetComputeRootUnorderedAccessView(8, pass.stats.GetGPUVirtualAddress());
+        s.SetComputeRootUnorderedAccessView(9, pass.skies.GetGPUVirtualAddress());
+        s.SetComputeRootUnorderedAccessView(10, pass.extra.GetGPUVirtualAddress());
+        s.SetPipelineState(&pass.clean_rt);
+        l.Dispatch(views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+        uav_barrier(l);
+    }
+    true
+}
+
 /// Runs the appropriate no-RT stand-in pass(es) immediately after the title's
 /// compute dispatch of `role`.
 pub fn after(list: &HostList, role: Role, views: &Views) -> bool {
@@ -1005,6 +1065,9 @@ pub fn after(list: &HostList, role: Role, views: &Views) -> bool {
     let Some(pass) = pass() else {
         return false;
     };
+    if !on() {
+        return matches!(role, Role::Resolve { .. }) && rt_clean_on() && clean_rt(list, pass, views);
+    }
     let (level, constant) = match set() {
         Set::Off => return false,
         Set::Estimate(_) => (live::level(), 0.0f32),
@@ -1700,6 +1763,7 @@ mod tests {
             ("PLACE_EXT", s!("place_ext")),
             ("GATHER_EXT", s!("gather_ext")),
             ("RAISE_EXT", s!("raise_ext")),
+            ("CLEAN_RT", s!("clean_rt")),
             ("PROBE_RAYMISS", s!("clean_probe_raymiss")),
             ("MIRROR_EXT", s!("mirror_ext")),
             ("RAYMISS", s!("bound_raymiss")),
