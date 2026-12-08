@@ -87,6 +87,10 @@ impl Pending {
             if let Some(mask) = s.mask {
                 key.update(b"masked");
                 key.update(&mask.position_row.map_or(u64::MAX, u64::from).to_le_bytes());
+            } else if let Some(budget) = amd_hang_budget_for(&s.hash) {
+                // The budgeted form ([`amd_hang_form`]): no replacement file serves it.
+                key.update(b"loop budget");
+                key.update(&budget.to_le_bytes());
             } else if let Some(rep) = crate::shader_replace::key_digest(&s.hash, s.stage) {
                 key.update(b"replace");
                 key.update(rep);
@@ -809,10 +813,66 @@ fn strand_hair_left_out(shaders: &[Arc<Shader>]) -> bool {
 ///   it is made (play-1796691878: made 18:10:20, removed 18:10:26).
 const AMD_HANG: [&str; 1] = ["39f0e9aeb156a61c"];
 
-fn amd_hang_left_out(shaders: &[Arc<Shader>]) -> bool {
+/// `VICTORY_AMD_HANG_SHADERS=1`: the [`AMD_HANG`] shaders run as any other,
+/// in the plain translation (as before the budgeted form).
+fn amd_hang_forced() -> bool {
     static FORCE_ON: OnceLock<bool> = OnceLock::new();
-    let force_on = *FORCE_ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_SHADERS").is_some_and(|v| v == "1"));
-    !force_on && !victory_shader::emit::nvidia_mode() && shaders.iter().any(|s| AMD_HANG.contains(&s.hash.as_str()))
+    *FORCE_ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_SHADERS").is_some_and(|v| v == "1"))
+}
+
+/// King: the [`AMD_HANG`] shaders run in a budgeted translation
+/// (`victory_shader::emit::with_loop_budget`) instead of being left out,
+/// unless `VICTORY_AMD_HANG_FORM=0` (left out again, as before).
+///
+/// `39f0e9aeb156a61c` has a loop in a loop in a loop (an inner one of 1,355
+/// blocks, about 400 exits to two places); each stops at 4,096 iterations
+/// on its own, so a lane could run 4,096^3 of them when the counts it reads
+/// are not what the console had, and the card was removed seconds after its
+/// pipeline was made (play-1796691878). With the budget a lane runs at most
+/// [`amd_hang_budget`] iterations of all its loops together.
+///
+/// Making its pipeline takes the driver about 210-330 s on an RX 9070 XT
+/// (2026-12-08, made beside no game: 243 s, 327 s without the loop
+/// limits, 210 s), so the first run with a new translation goes without it
+/// for some minutes; the driver's cache and the pipeline library have it
+/// from then on (made again: 0.0 s).
+fn amd_hang_form() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_none_or(|v| v != "0"))
+}
+
+/// The iterations of all its loops together a lane of an [`AMD_HANG`] shader
+/// may run (`VICTORY_AMD_HANG_BUDGET`, 4,096: as many as one compute loop
+/// may on its own).
+fn amd_hang_budget() -> u32 {
+    static BUDGET: OnceLock<u32> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        std::env::var("VICTORY_AMD_HANG_BUDGET")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(1 << 12)
+    })
+}
+
+/// The loop budget shader `hash` is translated with on this host, if any:
+/// an [`AMD_HANG`] shader off NVIDIA, with the form on and not forced plain.
+pub(crate) fn amd_hang_budget_for(hash: &str) -> Option<u32> {
+    amd_hang_budget_when(hash, victory_shader::emit::nvidia_mode(), amd_hang_forced(), amd_hang_form())
+        .then(amd_hang_budget)
+}
+
+fn amd_hang_budget_when(hash: &str, nvidia: bool, forced: bool, form: bool) -> bool {
+    !nvidia && !forced && form && AMD_HANG.contains(&hash)
+}
+
+fn amd_hang_left_out_when(hash: &str, nvidia: bool, forced: bool, form: bool) -> bool {
+    !nvidia && !forced && !form && AMD_HANG.contains(&hash)
+}
+
+fn amd_hang_left_out(shaders: &[Arc<Shader>]) -> bool {
+    let (nvidia, forced, form) = (victory_shader::emit::nvidia_mode(), amd_hang_forced(), amd_hang_form());
+    shaders.iter().any(|s| amd_hang_left_out_when(s.hash.as_str(), nvidia, forced, form))
 }
 
 /// King: a copy of each left-out [`AMD_HANG`] shader, as the title gave it
@@ -1681,6 +1741,25 @@ mod tests {
         assert_eq!(effective_slow_limit(4, false, false), 4);
         assert_eq!(effective_slow_limit(4, true, false), 4);
         assert_eq!(effective_slow_limit(4, true, true), usize::MAX);
+    }
+
+    #[test]
+    fn the_amd_hang_shader_runs_budgeted_unless_forced_plain_or_the_form_is_off() {
+        const H: &str = "39f0e9aeb156a61c";
+        // (nvidia, forced plain, form) -> (budgeted, left out)
+        for (nvidia, forced, form, budgeted, left_out) in [
+            (false, false, true, true, false),
+            (false, false, false, false, true),
+            (false, true, true, false, false),
+            (false, true, false, false, false),
+            (true, false, true, false, false),
+            (true, false, false, false, false),
+        ] {
+            assert_eq!(amd_hang_budget_when(H, nvidia, forced, form), budgeted, "{nvidia} {forced} {form}");
+            assert_eq!(amd_hang_left_out_when(H, nvidia, forced, form), left_out, "{nvidia} {forced} {form}");
+        }
+        assert!(!amd_hang_budget_when("731a39171b568298", false, false, true));
+        assert!(!amd_hang_left_out_when("731a39171b568298", false, false, false));
     }
 
     #[test]

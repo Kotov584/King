@@ -259,3 +259,27 @@ speech mouths stay still" as a known issue on the RX 9070 XT.
   `list::groups::gpu::strip_depth_write_avoids_target_drain_and_preserves_companion_or_other_writes`.
   It is in a file this change does not touch, and it fails on its own as well.
 - Not changed: no shader changes, so no re-warm.
+
+## Dark boat and player: what the logs show, and two diagnostics (2026-12-08)
+
+The user's test: the boat hull and the player are near-black on the side away from the sun, with ray tracing on and off. No fix is in this build, because nothing in the logs or the code ties a specific resource to that shading. These were checked and ruled out or left unproven:
+
+- Ray tracing: the F5 test shows the darkness with RT off too.
+- The ambient stand-in (`ambient::on`): it runs only with `VICTORY_AMBIENT` set.
+- `clean_rt`: it touches magenta pixels only.
+- Stand-in and null slots: 194 bindless slots waiting for unmapped memory show null (black). Nothing links them to lighting.
+
+The strongest RT-independent finding:
+
+- **Compute shader `39f0e9aeb156a61c` is dropped every frame on AMD.** It is on the `AMD_HANG` list (`pipeline/make.rs`; making its pipeline removes the RX 9070 XT). In play-1796769475 the frame line shows `1 dropped (no_pipe=1)` on 40 of 50 lines, from the first minute of play to the end. All six recent runs show it.
+- From its disassembly (`dxc -dumpbin` of `%LOCALAPPDATA%\King\shader-dump\39f0e9aeb156a61c.compute.dxil`), it reads about 15 2D textures and typed buffers and packs 13-bit x/y and flags. It stores one value per group and adds to a per-cell counter with an atomic. That looks like binning items into a grid. If what it bins is lights or ambient volumes for moving objects, its absence would match the dark shaded side. That is not proven.
+- It never ran on this card before it was left out either: its pipeline took about 340 s to make, then the card was removed.
+
+Every run since play-1796712331 also has one copy-back that cannot be tiled (`e=Unsupported`): the target texture is in an XOR swizzle mode, which `Layout::tile` does not address. Its texels never reach title memory. The warning fired once per run, so the kinds and counts were unknown.
+
+Diagnostics added (always on, log only):
+
+- `draw::note_dispatch_dropped`: dropped dispatches are counted per pipeline. The warning repeats at each power of two of the count and gives the shader hashes (`pipeline::shader_hashes`), the groups and the largest groups seen.
+- `texback::note_untiled`: copy-backs that cannot be tiled are counted per kind (width, height, depth, mips, element bytes, swizzle). The warning repeats for each new kind and at each power of two.
+
+Tests: `draw::dispatch_dropped_tests`, `texback::tests::untiled_copy_backs_are_counted_by_kind`.

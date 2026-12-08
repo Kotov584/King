@@ -528,7 +528,25 @@ impl<'a> Lower<'a> {
             .push((next, c));
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
-        over
+        // One count for all the program's loops (`with_loop_budget`): the
+        // lane stops at the budget too, `p` read as for the limit.
+        let Some(budget) = super::super::loop_budget() else {
+            return over;
+        };
+        let slot = self.s.loop_budget_slot();
+        let zero = self.s.m.i32(0);
+        let at = self.s.m.element(c, slot, zero);
+        let spent = self.s.m.load(c, at);
+        let spent = self.s.m.bin(c, Bin::Add, spent, one);
+        self.s.m.store(c, at, spent);
+        let budget = self.s.m.i32(budget);
+        let within = self.s.m.cmp(c, p, spent, budget);
+        self.s.m.tag(within, Tag::Counter);
+        // Below (`IULT`): both below; at or above (`IUGE`): either.
+        let both = if p == pred::IULT { Bin::And } else { Bin::Or };
+        let out = self.s.m.bin(c, both, over, within);
+        self.s.m.tag(out, Tag::Counter);
+        out
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.

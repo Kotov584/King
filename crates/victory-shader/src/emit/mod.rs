@@ -416,6 +416,33 @@ fn zero_mip_loads() -> bool {
 }
 
 std::thread_local! {
+    static LOOP_BUDGET: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// While `f` translates, the program's loops share one count per lane: every
+/// back edge taken adds one to it, and once it reaches `budget` the lane
+/// leaves the program, as a loop that reaches the per-loop limit makes it
+/// do. The per-loop limit stays.
+///
+/// The per-loop limit bounds each loop on its own, so loops inside loops
+/// multiply it: a compute program with a loop in a loop in a loop may run
+/// 4,096^3 iterations a lane when what bounds them is data the host has
+/// not got right, which no GPU finishes before Windows resets it. With a
+/// budget a lane runs at most `budget` iterations of all its loops.
+/// `victory-gpu` names the programs (the `AMD_HANG` list), and translates
+/// them so anew each run, not cached.
+pub fn with_loop_budget<T>(budget: u32, f: impl FnOnce() -> T) -> T {
+    LOOP_BUDGET.set(Some(budget.max(1)));
+    let out = f();
+    LOOP_BUDGET.set(None);
+    out
+}
+
+pub(crate) fn loop_budget() -> Option<u32> {
+    LOOP_BUDGET.get()
+}
+
+std::thread_local! {
     /// ([`with_store_floor`]) The byte of its table the view's descriptor is
     /// loaded from, and the floor.
     static STORE_FLOOR: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };

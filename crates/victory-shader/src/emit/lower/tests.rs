@@ -698,6 +698,30 @@ fn small_floats_widen_as_halves() {
 }
 
 #[test]
+fn a_loop_budget_counts_back_edges_into_one_slot_and_validates() {
+    use super::super::validator::Validator;
+    let words = [
+        0xBE80_038A, // s_mov_b32 s0, 10
+        0x8080_8100, // loop: s_sub_u32 s0, s0, 1
+        0xBF07_8000, // s_cmp_lg_u32 s0, 0
+        0xBF85_FFFD, // s_cbranch_scc1 loop
+        S_ENDPGM,
+    ];
+    let plain = lower_with(&words, vec![], vec![]).expect("lowers").dxil;
+    let budgeted = super::super::with_loop_budget(64, || lower_with(&words, vec![], vec![]))
+        .expect("lowers with a budget")
+        .dxil;
+    // The scope ends with the call: the next translation is plain again.
+    assert_eq!(lower_with(&words, vec![], vec![]).expect("lowers").dxil, plain);
+    assert_ne!(budgeted, plain, "the budget changes nothing");
+    assert!(budgeted.len() > plain.len());
+    if let Some(mut v) = Validator::default_path().and_then(|p| Validator::load(Some(&p)).ok()) {
+        let mut b = budgeted.clone();
+        v.validate(&mut b).expect("budgeted DXIL validates");
+    }
+}
+
+#[test]
 fn lds_b128_coalesced_read_and_write_lower_and_validate() {
     use super::super::validator::Validator;
     // Compute shader: [numthreads(64, 1, 1)], 1024 bytes (256 dwords) or 512 bytes (128 dwords) LDS.

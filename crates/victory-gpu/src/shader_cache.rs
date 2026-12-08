@@ -710,6 +710,16 @@ fn host_shader_as(container: &[u8], mask: Option<PixelMask>) -> Result<HostShade
             return shader;
         }
     }
+    // The `AMD_HANG` shaders off NVIDIA run with one loop budget for all their
+    // loops (`pipeline::make::amd_hang_form`). Translated anew each run, not
+    // cached, as the floor above: a cached plain entry is never served for them.
+    if mask.is_none() {
+        let hash = &blake3::hash(container).to_hex()[..16];
+        if let Some(budget) = crate::pipeline::amd_hang_budget_for(hash) {
+            tracing::info!(hash, budget, "this shader's loops share one budget of iterations a lane (VICTORY_AMD_HANG_FORM=0: left out again; VICTORY_AMD_HANG_BUDGET)");
+            return victory_shader::emit::with_loop_budget(budget, || translate(container));
+        }
+    }
     // A diagnostic (`VICTORY_ZERO_MIP_LOADS=<hash>,…`): the programs named
     // read zeros from every level they load (the title's culling programs:
     // nothing in front of anything in their depth pyramid). Translated

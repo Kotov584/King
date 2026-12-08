@@ -699,13 +699,61 @@ fn tile_bytes(landing: &Landing) -> Option<Vec<u8>> {
         let len = pitch * rows as usize * f.Depth as usize;
         let linear = landing.linear.get(footprint.Offset as usize..footprint.Offset as usize + len)?;
         if let Err(e) = landing.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
+            note_untiled(&landing.layout.desc, e, mip, slice);
             return None;
         }
     }
     tiled.truncate(dst_len);
     Some(tiled)
+}
+
+/// The kind of a copy-back that could not be tiled: width, height, depth,
+/// mips, element bytes, swizzle mode.
+type UntiledKind = (u32, u32, u32, u32, u32, u8);
+
+/// Copy-backs that could not be tiled, by kind, since the start.
+static UNTILED: Mutex<Vec<(UntiledKind, u64)>> = Mutex::new(Vec::new());
+
+/// Counts a copy-back that could not be tiled (its texels never reach title
+/// memory, so the title's CPU goes on reading what was there) by kind, and
+/// says so for each new kind and at each power of two of its count. Before
+/// this one warning a run said it for the first only (every run since
+/// play-1796712331 has it), so which textures and how often were unknown.
+fn note_untiled(desc: &victory_formats::texture::Desc, e: victory_formats::texture::Error, mip: u32, slice: u32) {
+    let kind: UntiledKind = (desc.width, desc.height, desc.depth, desc.mips, desc.element_bytes, desc.swizzle.0 as u8);
+    let count = untiled_count(&mut UNTILED.lock().unwrap_or_else(|e| e.into_inner()), kind);
+    if count.is_power_of_two() {
+        tracing::warn!(
+            ?e,
+            mip,
+            slice,
+            width = desc.width,
+            height = desc.height,
+            depth = desc.depth,
+            mips = desc.mips,
+            element_bytes = desc.element_bytes,
+            swizzle = desc.swizzle.0,
+            xor = desc.swizzle.xor(),
+            samples = desc.samples,
+            count,
+            "a texture copied back could not be tiled (its texels do not reach title memory; said at each power of two of this kind's count)"
+        );
+    }
+}
+
+/// Adds one to `kind`'s count in `tally` (at most 64 kinds; later kinds
+/// share the last entry) and returns it.
+fn untiled_count(tally: &mut Vec<(UntiledKind, u64)>, kind: UntiledKind) -> u64 {
+    let at = match tally.iter().position(|(k, _)| *k == kind) {
+        Some(at) => at,
+        None if tally.len() < 64 => {
+            tally.push((kind, 0));
+            tally.len() - 1
+        }
+        None => tally.len() - 1,
+    };
+    tally[at].1 += 1;
+    tally[at].1
 }
 
 /// Writes `tiled` into title memory, the mapping held (`_mapping`): looked at
@@ -768,6 +816,21 @@ fn land_now(tiled: &Tiled, _mapping: crate::watch::Reading) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untiled_copy_backs_are_counted_by_kind() {
+        let mut tally = Vec::new();
+        let a = (256, 256, 1, 1, 4, 27);
+        let b = (64, 64, 1, 1, 8, 27);
+        assert_eq!(untiled_count(&mut tally, a), 1);
+        assert_eq!(untiled_count(&mut tally, b), 1);
+        assert_eq!(untiled_count(&mut tally, a), 2);
+        for w in 0..100 {
+            untiled_count(&mut tally, (w, 1, 1, 1, 4, 0));
+        }
+        assert_eq!(tally.len(), 64);
+        assert_eq!(tally[0].1, 2);
+    }
 
     #[test]
     fn only_readbacks_for_changed_allocations_are_invalidated() {

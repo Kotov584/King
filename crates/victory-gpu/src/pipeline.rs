@@ -192,7 +192,16 @@ impl Shader {
                 if self.mask.is_none()
                     && let Ok(t) = &mut done
                 {
-                    let _ = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
+                    // An `AMD_HANG` shader in its budgeted form is not replaced: a
+                    // file for it (one was the plain translation, 109,456 bytes)
+                    // would bring back what the form is for.
+                    if make::amd_hang_budget_for(&self.hash).is_some() {
+                        if crate::shader_replace::key_digest(&self.hash, self.stage).is_some() {
+                            tracing::info!(hash = %self.hash, "a replacement file for this shader is not used: it runs in its loop-budgeted form (VICTORY_AMD_HANG_FORM=0 leaves it out again)");
+                        }
+                    } else {
+                        let _ = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
+                    }
                 }
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -552,6 +561,16 @@ fn pipeline<'a>(this: This) -> &'a Pipeline {
 
 /// List method: logs each pipeline's shaders the first time a list binds
 /// it, so a run lists the shaders its frames need first.
+/// The hashes of title pipeline `this`'s shaders, joined by `+`.
+pub(crate) fn shader_hashes(this: This) -> String {
+    if this.is_null() {
+        return String::new();
+    }
+    let p = pipeline(this);
+    let hashes: Vec<&str> = p.shaders.iter().map(|s| s.hash.as_str()).collect();
+    hashes.join("+")
+}
+
 pub(crate) fn bound(this: This) {
     if this.is_null() {
         return;
@@ -945,6 +964,9 @@ pub mod known;
 mod library;
 #[cfg(windows)]
 mod make;
+pub(crate) use make::amd_hang_budget_for;
+#[cfg(all(test, windows))]
+mod compile_probe;
 #[cfg(windows)]
 pub(crate) mod samplers;
 

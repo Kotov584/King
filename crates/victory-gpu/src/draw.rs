@@ -1622,6 +1622,70 @@ static DROPPED_BIND: AtomicU64 = AtomicU64::new(0);
 static DROPPED_PREPARE: AtomicU64 = AtomicU64::new(0);
 static DROPPED_OTHER: AtomicU64 = AtomicU64::new(0);
 
+/// Dispatches dropped for want of a host pipeline, by pipeline, since the
+/// start: (pipeline, count, largest group count seen).
+static DISPATCHES_DROPPED: std::sync::Mutex<Vec<(usize, u64, [u32; 3])>> = std::sync::Mutex::new(Vec::new());
+
+/// Counts a dispatch dropped for want of a host pipeline (on AMD the left-out
+/// `39f0e9aeb156a61c`, one a frame from the first minute of play in every
+/// run since it was left out), and says so at each power of two of its
+/// pipeline's count with the groups asked for: before, a run said it for
+/// its first dispatch only, so how often what it writes went unwritten was
+/// unknown (the frame line only counts all drops together).
+fn note_dispatch_dropped(pipeline: usize, groups: [u32; 3]) {
+    let (count, most) = dropped_count(&mut DISPATCHES_DROPPED.lock().unwrap_or_else(|e| e.into_inner()), pipeline, groups);
+    if count.is_power_of_two() {
+        let hash = crate::pipeline::shader_hashes(pipeline as This);
+        tracing::warn!(
+            pipeline = format_args!("{pipeline:#x}"),
+            ?hash,
+            ?groups,
+            ?most,
+            count,
+            "a dispatch without a host pipeline dropped (said at each power of two of its pipeline's count)"
+        );
+    }
+}
+
+/// Adds one dispatch of `groups` to `pipeline`'s entry in `tally` (at most
+/// 64 pipelines; later ones share the last entry), returning its count and
+/// the largest groups seen on each axis.
+fn dropped_count(tally: &mut Vec<(usize, u64, [u32; 3])>, pipeline: usize, groups: [u32; 3]) -> (u64, [u32; 3]) {
+    let at = match tally.iter().position(|e| e.0 == pipeline) {
+        Some(at) => at,
+        None if tally.len() < 64 => {
+            tally.push((pipeline, 0, [0; 3]));
+            tally.len() - 1
+        }
+        None => tally.len() - 1,
+    };
+    let e = &mut tally[at];
+    e.1 += 1;
+    for (m, g) in e.2.iter_mut().zip(groups) {
+        *m = (*m).max(g);
+    }
+    (e.1, e.2)
+}
+
+#[cfg(test)]
+mod dispatch_dropped_tests {
+    use super::dropped_count;
+
+    #[test]
+    fn dropped_dispatches_are_counted_by_pipeline_with_their_largest_groups() {
+        let mut tally = Vec::new();
+        assert_eq!(dropped_count(&mut tally, 0x10, [4, 1, 1]), (1, [4, 1, 1]));
+        assert_eq!(dropped_count(&mut tally, 0x20, [1, 1, 1]), (1, [1, 1, 1]));
+        assert_eq!(dropped_count(&mut tally, 0x10, [2, 3, 1]), (2, [4, 3, 1]));
+        // Past 64 pipelines the last entry takes the rest.
+        for p in 0..100 {
+            dropped_count(&mut tally, 0x1000 + p, [1, 1, 1]);
+        }
+        assert_eq!(tally.len(), 64);
+        assert_eq!(tally[0].1, 2);
+    }
+}
+
 #[inline]
 fn record_drop(reason: DropReason) {
     let counter = match reason {
@@ -4718,10 +4782,7 @@ impl State {
             return;
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
-            once!(
-                pipeline = format_args!("{:#x}", self.pipeline),
-                "a dispatch without a host pipeline dropped"
-            );
+            note_dispatch_dropped(self.pipeline as usize, [x, y, z]);
             record_drop(DropReason::NoPipeline);
             #[cfg(feature = "diagnostics")]
             {

@@ -388,6 +388,8 @@ pub(crate) struct Shader {
     lds: Option<V>,
     bvh_va_cache: Option<V>,
     fault_slot: Option<V>,
+    /// [`Shader::loop_budget_slot`].
+    loop_budget: Option<V>,
     main: V,
     pub entry: usize,
     /// Constant-index uniform heap handles hoisted into `entry` and reused across blocks.
@@ -459,6 +461,7 @@ impl Shader {
             lds: None,
             bvh_va_cache: None,
             fault_slot: None,
+            loop_budget: None,
             main,
             entry,
             const_handles: HashMap::new(),
@@ -519,6 +522,26 @@ impl Shader {
         self.m.store(e, p0, zero);
         self.m.prepend_from(e, mark);
         self.fault_slot = Some(g);
+        g
+    }
+
+    /// Per-lane count `[iterations]` of every loop's back edges together, in
+    /// address space 0 (`super::with_loop_budget`), created lazily on the
+    /// first counted back edge and set to `0` at the start of `self.entry`.
+    pub fn loop_budget_slot(&mut self) -> V {
+        if let Some(g) = self.loop_budget {
+            return g;
+        }
+        let arr = self.m.array(1, self.t.i32);
+        let undef = self.m.undef(arr);
+        let g = self.m.private_global("loop_budget", undef);
+        let e = self.entry;
+        let mark = self.m.block_len(e);
+        let zero = self.m.i32(0);
+        let p0 = self.m.element(e, g, zero);
+        self.m.store(e, p0, zero);
+        self.m.prepend_from(e, mark);
+        self.loop_budget = Some(g);
         g
     }
 
