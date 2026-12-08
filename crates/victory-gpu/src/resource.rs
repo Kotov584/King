@@ -1612,6 +1612,191 @@ pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
 #[cfg(windows)]
 static REPLACED: std::sync::Mutex<Vec<(u64, Made)>> = std::sync::Mutex::new(Vec::new());
 
+/// Whether replaced copies that slots still show are let go
+/// (`VICTORY_ORPHAN_LET_GO`, on; `0`: off, as before). A copy replaced by
+/// one with more levels ([`want_level`]), by the repacking
+/// ([`repack_sparse`]) or by one without the levels the title let go of
+/// ([`shrink_held`]) leaves the textures' table, but a slot that shows it
+/// keeps it, and its block with it: the texture pass makes the slots the
+/// remapping names again, not those draws read through a table, and a draw
+/// that finds its slot made from the same record makes nothing. In
+/// play-1796768177 44 MB of such copies kept 23 sparse blocks (700 MB of
+/// holes) from going back, for minutes. Each replaced copy with memory of
+/// its own is noted here ([`note_orphan`]); the texture pass makes the
+/// slots that still show one a few seconds on from the view they were made
+/// from, as a flip does, once the texture's new copy has landed
+/// (`descriptor::host::HostHeap::texture_slots_orphaned`), and the old one
+/// goes when nothing else holds it ([`orphans_due`]).
+#[cfg(windows)]
+pub(crate) fn orphan_let_go() -> bool {
+    crate::toggled!("VICTORY_ORPHAN_LET_GO")
+}
+
+/// A replaced copy noted by [`note_orphan`]: one reference to its texture
+/// (so its address names it as long as it is noted), when, its bytes and
+/// block, and whether a slot was found showing it.
+#[cfg(windows)]
+struct Orphan {
+    texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    at: u64,
+    bytes: u64,
+    block: Option<usize>,
+    shown: bool,
+}
+
+#[cfg(windows)]
+static ORPHANS: std::sync::Mutex<Vec<Orphan>> = std::sync::Mutex::new(Vec::new());
+
+/// Blocks of textures freed orphans lay in, to be looked at once their
+/// memory is given back (the card may still have been reading them).
+#[cfg(windows)]
+static ORPHAN_BLOCKS: std::sync::Mutex<Vec<(u64, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Since the start (`VICTORY_ORPHAN_LET_GO`): replaced copies noted and
+/// their bytes; of them let go once nothing but the note held them, and
+/// their bytes; of those, ones a slot was found showing (made again by the
+/// texture pass) and their bytes; slots made again from their view; slots
+/// that waited for their texture's new copy (not made yet, or not landed);
+/// blocks of textures that were empty once such copies went.
+#[cfg(windows)]
+pub(crate) static ORPHANED: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// The replaced copies noted now ([`note_orphan`]): how many, their bytes.
+#[cfg(windows)]
+pub(crate) fn orphans_now() -> (u64, u64) {
+    let orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
+    (orphans.len() as u64, orphans.iter().map(|o| o.bytes).sum())
+}
+
+/// Seconds a replaced copy is left to the ways that made slots show the new
+/// one before (the remapping's pass, the flips, the draws), before the
+/// texture pass makes the slots that still show it.
+#[cfg(windows)]
+pub(crate) const ORPHAN_AFTER_MS: u64 = 3_000;
+
+/// Notes `old`, a copy just replaced (the texture's lock held), if it has
+/// memory of its own ([`ORPHAN_AFTER_MS`], [`orphans_due`]): in a block of
+/// textures, of small textures, or alone.
+#[cfg(windows)]
+fn note_orphan(old: &Made) {
+    use std::sync::atomic::Ordering::Relaxed;
+    /// At most so many noted at a time: a copy past them is left as before.
+    const MOST: usize = 1 << 16;
+    let host = &old.0;
+    if !orphan_let_go() || host.tiled.is_some() || host.bytes == 0 {
+        return;
+    }
+    let mut orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
+    if orphans.len() >= MOST {
+        return;
+    }
+    ORPHANED[0].fetch_add(1, Relaxed);
+    ORPHANED[1].fetch_add(host.bytes, Relaxed);
+    let at = crate::host::now_ms();
+    orphans.push(Orphan { texture: host.texture.clone(), at, bytes: host.bytes, block: host.block, shown: false });
+}
+
+/// Lets go of the noted copies that nothing else holds any more (no slot, no
+/// list, no copy of the table: `crate::host::references`), and returns the
+/// addresses (as COM objects) of the others noted at least `after_ms` ago,
+/// sorted, for the slots that still show them. At most once every 250 ms;
+/// empty otherwise.
+#[cfg(windows)]
+pub(crate) fn orphans_due(after_ms: u64) -> Vec<usize> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::core::Interface;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if !orphan_let_go() || now < last + 250 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return Vec::new();
+    }
+    let mut gone: Vec<Orphan> = Vec::new();
+    let mut due: Vec<usize> = Vec::new();
+    {
+        let mut orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
+        if orphans.is_empty() {
+            drop(orphans);
+            orphan_blocks_emptied(now);
+            return Vec::new();
+        }
+        orphans.retain_mut(|o| {
+            if crate::host::references(&o.texture) <= 1 {
+                // (Swapped out below: not dropped under the lock.)
+                let texture = o.texture.clone();
+                gone.push(Orphan { texture, at: o.at, bytes: o.bytes, block: o.block, shown: o.shown });
+                return false;
+            }
+            if now.saturating_sub(o.at) >= after_ms {
+                due.push(o.texture.as_raw() as usize);
+            }
+            true
+        });
+    }
+    if !gone.is_empty() {
+        let mut blocks = ORPHAN_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        for o in gone {
+            ORPHANED[2].fetch_add(1, Relaxed);
+            ORPHANED[3].fetch_add(o.bytes, Relaxed);
+            if o.shown {
+                ORPHANED[4].fetch_add(1, Relaxed);
+                ORPHANED[5].fetch_add(o.bytes, Relaxed);
+            }
+            if let Some(block) = o.block
+                && blocks.len() < 4096
+            {
+                blocks.push((now, block));
+            }
+            // A submission may still read it: given back after those ran.
+            crate::host::retire_resource(o.texture);
+        }
+    }
+    orphan_blocks_emptied(now);
+    due.sort_unstable();
+    due.dedup();
+    due
+}
+
+/// The blocks freed orphans lay in, two seconds on: those empty by then
+/// are counted ([`ORPHANED`]), each once.
+#[cfg(windows)]
+fn orphan_blocks_emptied(now: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let ripe: Vec<usize> = {
+        let mut blocks = ORPHAN_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if blocks.is_empty() {
+            return;
+        }
+        let (ripe, wait): (Vec<_>, Vec<_>) = blocks.drain(..).partition(|&(at, _)| now >= at + 2_000);
+        *blocks = wait;
+        let mut ripe: Vec<usize> = ripe.into_iter().map(|(_, b)| b).collect();
+        ripe.sort_unstable();
+        ripe.dedup();
+        ripe
+    };
+    if ripe.is_empty() {
+        return;
+    }
+    let live = crate::pool::live_by_block();
+    let emptied = ripe.iter().filter(|&&b| live.get(b).is_none_or(|&l| l == 0)).count();
+    ORPHANED[8].fetch_add(emptied as u64, Relaxed);
+}
+
+/// A slot was found showing the noted copy at `raw` (its address as a COM
+/// object), and was made again (`made`) or waits for its texture's copy.
+#[cfg(windows)]
+pub(crate) fn orphan_shown(raw: usize, made: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::core::Interface;
+    ORPHANED[if made { 6 } else { 7 }].fetch_add(1, Relaxed);
+    if made {
+        let mut orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(o) = orphans.iter_mut().find(|o| o.texture.as_raw() as usize == raw) {
+            o.shown = true;
+        }
+    }
+}
+
 /// The larger levels of placed texture `r`, first viewed from level
 /// `first`, if the store has them (`crate::texstore`): the level the title's
 /// memory is read from, and the levels below it as the host lays them out.
@@ -1869,6 +2054,7 @@ pub(crate) fn want_level(this: This, first: u32) {
     HELD[2].fetch_add(1, Relaxed);
     if let Some(old) = made.take() {
         *r.host.replaced.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&old.0));
+        note_orphan(&old);
         REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
     }
 }
@@ -3078,17 +3264,26 @@ enum Pinned {
 /// block's. Blocks under half full; their live bytes held, used lately and
 /// idle; of those blocks, the ones nothing holds a texture of (each could be
 /// emptied by letting go of what it holds: they come back in fuller blocks)
-/// and their holes.
+/// and their holes; the live bytes of those blocks that are no texture's
+/// copy now, and the blocks that hold none that is.
+///
+/// The last two are copies the textures' table no longer has: copies
+/// replaced (by one with more levels, by the repacking, by one without the
+/// levels the title let go of) that a slot or a list still shows, and copies
+/// let go whose memory waits for the card. The sweep and the repacking see
+/// only the table's copies: a block of such copies is never emptied by them.
 #[cfg(any(windows, test))]
-fn census_of(textures: &[(usize, u64, Pinned)], live: &[u64], size: u64) -> [u64; 6] {
+fn census_of(textures: &[(usize, u64, Pinned)], live: &[u64], size: u64) -> [u64; 8] {
     let sparse = |b: usize| live.get(b).is_some_and(|&l| l > 0 && l < size / 2);
     let mut held = vec![false; live.len()];
-    let mut c = [0u64; 6];
+    let mut seen = vec![0u64; live.len()];
+    let mut c = [0u64; 8];
     c[0] = (0..live.len()).filter(|&b| sparse(b)).count() as u64;
     for &(block, bytes, pinned) in textures {
         if !sparse(block) {
             continue;
         }
+        seen[block] += bytes;
         match pinned {
             Pinned::Held => {
                 c[1] += bytes;
@@ -3103,6 +3298,12 @@ fn census_of(textures: &[(usize, u64, Pinned)], live: &[u64], size: u64) -> [u64
             c[4] += 1;
             c[5] += size - l;
         }
+        if sparse(b) {
+            c[6] += l.saturating_sub(seen[b]);
+            if seen[b] == 0 {
+                c[7] += 1;
+            }
+        }
     }
     c
 }
@@ -3110,7 +3311,7 @@ fn census_of(textures: &[(usize, u64, Pinned)], live: &[u64], size: u64) -> [u64
 /// The last census of the sparse blocks of textures ([`census_of`]), and
 /// the milliseconds its walk took: for the policy's line (`crate::vram`).
 #[cfg(windows)]
-pub(crate) static BLOCK_CENSUS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+pub(crate) static BLOCK_CENSUS: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 
 /// Every five seconds, on the sweep's thread (`VICTORY_VRAM_LEDGER`, on):
 /// what keeps the textures of the blocks under half full in them. In session
@@ -3236,6 +3437,7 @@ fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64) {
         crate::texture::unstage(at as This);
         r.host.grown.store(true, Relaxed);
         *r.host.replaced.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&old.0));
+        note_orphan(&old);
         REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
         drop(made);
         due.push((r.data() as u64, footprint(&r.desc).map_or(1, |f| f.size)));
@@ -3380,6 +3582,7 @@ pub(crate) fn shrink_held(most: u64) {
         r.host.wanted.store(base, Relaxed);
         r.host.grown.store(true, Relaxed);
         *r.host.replaced.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&old.0));
+        note_orphan(&old);
         REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
         drop(made);
         due.push((r.data() as u64, footprint(&r.desc).map_or(1, |f| f.size)));
@@ -3581,8 +3784,10 @@ pub(crate) fn let_go_idle() {
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
     // (`VICTORY_VRAM_POLICY`: by the line under the budget as it is now,
     // `crate::vram::plan`; over it in `crate::vram::drain_order`.)
-    // (`VICTORY_POOL_EVACUATE=1`: under the line, sparse blocks emptied of
-    // what nothing holds, `crate::vram::evacuation`.)
+    // (`VICTORY_POOL_EVACUATE=1`: from 80 % under the line, and over it
+    // before the drain, sparse blocks emptied of what nothing holds,
+    // `crate::vram::evacuation`.)
+    let mut first: Option<crate::vram::Plan> = None;
     let (idle_ms, most, drain, empties_only) = match memory {
         Some([budget, used, ..]) if keep && crate::vram::on() => {
             let pool = crate::pool::usage();
@@ -3590,11 +3795,16 @@ pub(crate) fn let_go_idle() {
             let percent = crate::vram::target_percent();
             let pending = pool.pending.saturating_add(RETIRED_TEXTURE_BYTES.load(Relaxed));
             let mut plan = crate::vram::plan(budget, used, pool.usable, kept, pending, percent);
-            if !plan.drain
-                && crate::vram::evacuate_on()
-                && let Some(evacuate) = crate::vram::evacuation(budget, used, pool.sparse_holes, pool.block, percent)
+            if crate::vram::evacuate_on()
+                && let Some(evacuate) =
+                    crate::vram::evacuation(budget, used, kept, pending, pool.sparse_holes, pool.block, percent)
             {
-                plan = evacuate;
+                // Over the line: whole sparse blocks first, then the drain.
+                if plan.drain {
+                    first = Some(evacuate);
+                } else {
+                    plan = evacuate;
+                }
             }
             // (`VICTORY_POOL_REPACK`: the copies of sparse blocks that a slot
             // or a list holds are moved into fuller ones, `repack_sparse`.)
@@ -3618,6 +3828,31 @@ pub(crate) fn let_go_idle() {
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX, false, false),
     };
+    #[cfg(feature = "diagnostics")]
+    title_census();
+    // What the emptying of sparse blocks gave back counts toward the drain's.
+    let most = match first {
+        Some(e) => {
+            let given = sweep_textures(e.idle_ms, e.most, e.drain, e.empties_only, true);
+            if most == u64::MAX { most } else { most.saturating_sub(given) }
+        }
+        None => most,
+    };
+    // (Nothing more over the line once the emptying gave back all of it.)
+    if drain && most == 0 && first.is_some() {
+        return;
+    }
+    sweep_textures(idle_ms, most, drain, empties_only, false);
+}
+
+/// One pass of [`let_go_idle`] by a plan (`idle_ms`, `most`, `drain`,
+/// `empties_only`: [`crate::vram::Plan`]); `over_line`: an emptying of
+/// sparse blocks over the policy's line, before its drain (counted as let
+/// go over the line). Returns what was given back as the limit counts it.
+#[cfg(windows)]
+fn sweep_textures(idle_ms: u64, most: u64, drain: bool, empties_only: bool, over_line: bool) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    const IDLE_FRAMES: u64 = 4;
     // Under the commit lines (`crate::commit`): the card's memory counts
     // against the PC's commit too, so whatever room the card has, every
     // copy idle for 30 s goes (under the low line) or for 3 s (under the
@@ -3637,8 +3872,6 @@ pub(crate) fn let_go_idle() {
     // With a limit, the longest idle first; over the policy's line, in its
     // order, with what each gives back.
     let title = drain && crate::vram::title_frees();
-    #[cfg(feature = "diagnostics")]
-    title_census();
     if title && !empties_only {
         shrink_held(most);
     }
@@ -3849,7 +4082,7 @@ pub(crate) fn let_go_idle() {
         crate::vram::EVACUATED[1].fetch_add(bytes, Relaxed);
     }
     if went > 0 {
-        crate::vram::let_go(went, bytes, drain && !empties_only);
+        crate::vram::let_go(went, bytes, (drain && !empties_only) || over_line);
         crate::host::trail(|| {
             format!(
                 "sweep: {went} host copies of textures the title fills let go ({} KiB), each held by its title texture alone (no list, no slot); the first: title texture {:#x}",
@@ -3858,6 +4091,7 @@ pub(crate) fn let_go_idle() {
             )
         });
     }
+    given
 }
 
 /// Since the start: looks of [`let_go_idle`], their microseconds, and the

@@ -193,10 +193,12 @@ pub(crate) struct Plan {
     pub(crate) empties_only: bool,
 }
 
-/// Whether sparse blocks of textures are emptied under the line too
+/// Whether sparse blocks of textures are emptied of copies nothing holds,
+/// from 80 % of the budget and over the line before the drain
 /// (`VICTORY_POOL_EVACUATE`, on; `0`: off): [`evacuation`]. It lets go only
-/// of copies nothing holds and nothing used for five seconds, which come
-/// back from title memory at their next use; it was `-Memory`'s alone.
+/// of copies nothing holds and nothing used for five seconds (two over the
+/// line), which come back from title memory at their next use; it was
+/// `-Memory`'s alone.
 pub(crate) fn evacuate_on() -> bool {
     crate::toggled!("VICTORY_POOL_EVACUATE")
 }
@@ -286,7 +288,7 @@ pub(crate) fn repack_order(
 /// and nothing used for five seconds go, up to four blocks a look (a block
 /// goes back to the system once its pieces have rested). They come back
 /// from title memory at their next use, in fuller blocks (`pool`'s fullest
-/// first). Over the line [`plan`] drains, emptying blocks first already.
+/// first).
 ///
 /// In session play-20261127-165235 the blocks held 2,300 MB of holes in
 /// blocks under half full with 2,307 MB of textures, and none was given
@@ -294,16 +296,54 @@ pub(crate) fn repack_order(
 /// models what emptying two such blocks four times a second would give,
 /// were nothing in them held; the census of sparse blocks in the ledger's
 /// line (`resource::block_census`) says how much of them nothing holds.
-pub(crate) fn evacuation(budget: u64, used: u64, sparse_holes: u64, block: u64, percent: u64) -> Option<Plan> {
+///
+/// Over the line (`used` with the `kept` bytes counted, as [`plan`] counts
+/// it), with at least a block's worth of holes in sparse blocks: the same
+/// emptying runs first, before [`plan`]'s drain in the same look, of copies
+/// unused for [`OVER_LINE_EVACUATE_IDLE_MS`], up to what is over the line
+/// less what is `pending` plus four blocks. The drain alone let go by age
+/// and gave no block back: in play-1796766753 (RX 9070 XT, budget 13,886
+/// MB, line 11,803 MB) it sat over the line for 19 looks in a row and let go
+/// of 2 MB, while 1,294 MB of holes lay in blocks under half full.
+pub(crate) fn evacuation(
+    budget: u64,
+    used: u64,
+    kept: u64,
+    pending: u64,
+    sparse_holes: u64,
+    block: u64,
+    percent: u64,
+) -> Option<Plan> {
     let line = budget / 100 * percent;
-    if budget == 0 || used > line || u128::from(used) * 100 < u128::from(budget) * 80 || sparse_holes < 4 * block {
+    if budget == 0 {
+        return None;
+    }
+    let wanted = used.saturating_add(kept);
+    if wanted > line {
+        if block == 0 || sparse_holes < block {
+            return None;
+        }
+        let over = (wanted - line).saturating_sub(pending);
+        return Some(Plan {
+            idle_ms: OVER_LINE_EVACUATE_IDLE_MS,
+            most: over.saturating_add(4 * block),
+            drain: true,
+            empties_only: true,
+        });
+    }
+    if used > line || u128::from(used) * 100 < u128::from(budget) * 80 || sparse_holes < 4 * block {
         return None;
     }
     Some(Plan { idle_ms: 5_000, most: (sparse_holes / 2).min(4 * block), drain: true, empties_only: true })
 }
 
-/// Since the start: textures let go to empty sparse blocks ([`evacuation`])
-/// and their bytes.
+/// How long a copy must have been unused for [`evacuation`] over the line to
+/// let it go (ms; and the sweep's four frames). Only copies nothing holds go;
+/// they come back from title memory at their next use.
+pub(crate) const OVER_LINE_EVACUATE_IDLE_MS: u64 = 2_000;
+
+/// Since the start: textures let go to empty sparse blocks ([`evacuation`],
+/// under the line and over it) and their bytes.
 pub(crate) static EVACUATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// [`Plan`] for the card's `budget` and what is in `used` (both as the
@@ -1070,7 +1110,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
         let [local, shared_noted] = crate::ledger::totals();
         tracing::info!(
             target: victory_core::logging::STATS_TARGET,
-            "blocks of textures under half full (VICTORY_VRAM_LEDGER): {} of {} MiB, their textures {} MB held by a slot or a list or copied into (the sweep never lets those go), {} MB used within a second, {} MB idle; {} of those blocks hold nothing held ({} MB of holes the sweep could give back by letting their textures go), the census walked {} ms; emptied under the line (VICTORY_POOL_EVACUATE=1, {}): {} textures {} MB since the start; of the card's memory in use, {} MB is not noted by the ledger (the driver, pipelines, descriptor heaps, swap chain, what the layer makes elsewhere), and of the PC's memory shared with the card {} MB (the command allocators of the host lists among it: what each list's longest recording took, kept while the list lives)",
+            "blocks of textures under half full (VICTORY_VRAM_LEDGER): {} of {} MiB, their textures {} MB held by a slot or a list or copied into (the sweep never lets those go), {} MB used within a second, {} MB idle; {} of those blocks hold nothing held ({} MB of holes the sweep could give back by letting their textures go); {} MB of their live bytes are no texture's copy now (replaced or repacked copies a slot or a list still shows, or let go and waiting for the card: neither the sweep nor the repacking sees them), {} blocks hold only such; the census walked {} ms; emptied of what nothing holds from 80 % and over the line (VICTORY_POOL_EVACUATE=1, {}): {} textures {} MB since the start; of the card's memory in use, {} MB is not noted by the ledger (the driver, pipelines, descriptor heaps, swap chain, what the layer makes elsewhere), and of the PC's memory shared with the card {} MB (the command allocators of the host lists among it: what each list's longest recording took, kept while the list lives)",
             c[0],
             u.block >> 20,
             mb(c[1]),
@@ -1078,12 +1118,34 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
             mb(c[3]),
             c[4],
             mb(c[5]),
-            c[6],
+            mb(c[6]),
+            c[7],
+            c[8],
             if evacuate_on() { "on" } else { "off" },
             EVACUATED[0].load(Relaxed),
             mb(EVACUATED[1].load(Relaxed)),
             mb(used.saturating_sub(local)),
             mb(shared.saturating_sub(shared_noted)),
+        );
+        // (`VICTORY_ORPHAN_LET_GO`: those replaced copies the slots still
+        // show, made again from their view, `crate::resource::orphans_due`.)
+        let o = crate::resource::ORPHANED.each_ref().map(|c| c.load(Relaxed));
+        let (noted, noted_bytes) = crate::resource::orphans_now();
+        tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
+            "replaced copies no texture has (orphans, VICTORY_ORPHAN_LET_GO={}), since the start: {} noted {} MB; freed {} {} MB, of them {} {} MB a slot showed until the texture pass made it again; slots made again from their view {}, found waiting for their texture's new copy {} times; blocks of textures empty once they went {}; noted now {} {} MB",
+            if crate::resource::orphan_let_go() { "1, on" } else { "0, off" },
+            o[0],
+            mb(o[1]),
+            o[2],
+            mb(o[3]),
+            o[4],
+            mb(o[5]),
+            o[6],
+            o[7],
+            o[8],
+            noted,
+            mb(noted_bytes),
         );
         if let Some(line) = crate::ledger::line() {
             tracing::info!(target: victory_core::logging::STATS_TARGET, "{line}");
@@ -1549,21 +1611,46 @@ mod tests {
     }
 
     #[test]
-    fn sparse_blocks_are_evacuated_only_between_80_percent_and_the_line() {
+    fn sparse_blocks_are_evacuated_from_80_percent_under_the_line() {
         const BLOCK: u64 = 64 * MB;
         let budget = 12_978 * MB;
         // Session play-20261127-165235's holes, at 85 % of the budget.
         let used = budget / 100 * 85;
-        let p = evacuation(budget, used, 2_300 * MB, BLOCK, 90).unwrap();
+        let p = evacuation(budget, used, 0, 0, 2_300 * MB, BLOCK, 90).unwrap();
         assert_eq!(p, Plan { idle_ms: 5_000, most: 4 * BLOCK, drain: true, empties_only: true });
         // Few holes: half of them.
-        assert_eq!(evacuation(budget, used, 5 * BLOCK, BLOCK, 90).unwrap().most, 5 * BLOCK / 2);
-        // Under four blocks of holes, under 80 %, over the line (the drain's
-        // part), or no budget known: nothing.
-        assert_eq!(evacuation(budget, used, 3 * BLOCK, BLOCK, 90), None);
-        assert_eq!(evacuation(budget, budget / 100 * 79, 2_300 * MB, BLOCK, 90), None);
-        assert_eq!(evacuation(budget, budget / 100 * 91, 2_300 * MB, BLOCK, 90), None);
-        assert_eq!(evacuation(0, used, 2_300 * MB, BLOCK, 90), None);
+        assert_eq!(evacuation(budget, used, 0, 0, 5 * BLOCK, BLOCK, 90).unwrap().most, 5 * BLOCK / 2);
+        // Under four blocks of holes, under 80 %, or no budget known: nothing.
+        assert_eq!(evacuation(budget, used, 0, 0, 3 * BLOCK, BLOCK, 90), None);
+        assert_eq!(evacuation(budget, budget / 100 * 79, 0, 0, 2_300 * MB, BLOCK, 90), None);
+        assert_eq!(evacuation(0, used, 0, 0, 2_300 * MB, BLOCK, 90), None);
+    }
+
+    #[test]
+    fn sparse_blocks_are_evacuated_over_the_line_before_the_drain() {
+        const BLOCK: u64 = 32 * MB;
+        // play-1796766753: budget 13,886 MB, line 85 %, 11,964 MB in use,
+        // 1,294 MB of holes in blocks under half full.
+        let budget = 13_886 * MB;
+        let line = budget / 100 * 85;
+        let used = 11_964 * MB;
+        let p = evacuation(budget, used, 0, 0, 1_294 * MB, BLOCK, 85).unwrap();
+        assert_eq!(
+            p,
+            Plan { idle_ms: OVER_LINE_EVACUATE_IDLE_MS, most: used - line + 4 * BLOCK, drain: true, empties_only: true }
+        );
+        // What is kept counts as used, what is pending already does not.
+        assert_eq!(evacuation(budget, line, 100 * MB, 0, 1_294 * MB, BLOCK, 85).unwrap().most, 100 * MB + 4 * BLOCK);
+        assert_eq!(evacuation(budget, used, 0, 10_000 * MB, 1_294 * MB, BLOCK, 85).unwrap().most, 4 * BLOCK);
+        // Fewer than four blocks of holes is enough over the line; less than
+        // one is not.
+        assert!(evacuation(budget, used, 0, 0, BLOCK, BLOCK, 85).is_some());
+        assert_eq!(evacuation(budget, used, 0, 0, BLOCK - 1, BLOCK, 85), None);
+        // Well over the line too (the drain's 95 % step).
+        assert!(evacuation(budget, budget / 100 * 97, 0, 0, 1_294 * MB, BLOCK, 85).is_some());
+        // The drain's plan over the line is still the drain.
+        assert!(plan(budget, used, 0, 0, 0, 85).drain);
+        assert!(!plan(budget, used, 0, 0, 0, 85).empties_only);
     }
 
     #[test]

@@ -3862,6 +3862,9 @@ impl State {
             // has run are made from that.
             host.texture_views_remade();
             host.texture_slots_flip();
+            // Slots that still show a copy its texture replaced seconds ago
+            // let go of it (`VICTORY_ORPHAN_LET_GO`).
+            host.texture_slots_orphaned();
             // And with room, the textures whose upload left a held level
             // without the card's memory are uploaded again.
             if room {

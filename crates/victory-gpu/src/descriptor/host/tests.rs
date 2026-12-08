@@ -446,6 +446,85 @@ fn a_slot_shows_its_copy_until_the_smaller_one_is_there() {
     crate::soft::title_memory_soft(at, len, false);
 }
 
+/// A copy replaced by one with more levels that a table's slot still shows
+/// (no queue and no span knows the slot, and a draw finds it made from the
+/// same record): the texture pass makes the slot again from its view once
+/// the copy has been replaced for a few seconds and the new one is there,
+/// so the old one is no slot's any more (`VICTORY_ORPHAN_LET_GO`).
+#[test]
+fn a_table_slot_lets_go_of_a_replaced_copy() {
+    use windows::core::Interface;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+    let _one = crate::watch::one_test_at_a_time();
+    if host().is_none() || !crate::resource::held_only() || !crate::resource::orphan_let_go() {
+        return;
+    }
+    // 2048x2048 BC7, twelve levels, the largest last in memory.
+    let resource = [3u32, 0, 0, 0, 2048, 0, 2048, 0xc_0001, 98, 1, 0, 0x105, 0, 0];
+    let len = (crate::resource::placed_bytes(&resource).unwrap() as usize).next_multiple_of(64 << 10);
+    // SAFETY: memory of our own that stays.
+    let at = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+    crate::soft::title_memory_soft(at, len, true);
+    let texture = crate::resource::texture_at(at as u64, &resource).unwrap();
+    let ready = |copy: &crate::resource::HostTexture| {
+        let began = std::time::Instant::now();
+        while crate::pool::begun_before(&copy.texture).is_some() && began.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        *copy.holds.lock().unwrap() = Some((copy.base, crate::texture::Digest(7)));
+        copy.filled_by(crate::watch::next_asking(), 0);
+        copy.prefilled.store(1, std::sync::atomic::Ordering::Release);
+    };
+    // A copy of the levels from 2 on, which the slot shows.
+    crate::resource::want_level(texture, 2);
+    let old = crate::resource::host_copy(texture).unwrap();
+    if old.base != 2 {
+        crate::soft::title_memory_soft(at, len, false);
+        return; // the card's pressure capped it here
+    }
+    ready(&old);
+    let raw = old.texture.as_raw() as usize;
+    drop(old);
+    let heap = HostHeap::new(false, 16).unwrap();
+    let slots = [[0u32; 8]; 4];
+    let handle = slots[2].as_ptr() as u64;
+    let mut desc = [0u32; 16];
+    (desc[0], desc[1], desc[2], desc[4], desc[5]) = (98, 4, 5768, 2, 10);
+    (desc[10], desc[11]) = (at as u32, (at as u64 >> 32) as u32);
+    crate::descriptor::record(handle, View::Placed(false, resource, desc));
+    heap.mirror(2, handle, false);
+    let key = record_key(handle);
+    heap.placed.lock().unwrap().forget(2);
+    heap.textures.of(2).remove(2);
+    let shows = || heap.kept_in(2).map(|k| k.as_raw() as usize);
+    assert_eq!(heap.made.get(2), Some(key));
+    assert_eq!(shows(), Some(raw));
+    // A view of more of them (as many as the host keeps): the copy is
+    // replaced, the slot goes on with it.
+    let [noted, ..] = crate::resource::ORPHANED.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    crate::resource::want_level(texture, 0);
+    let new = crate::resource::host_copy(texture).unwrap();
+    assert!(new.base < 2, "{}", new.base);
+    let fresh = new.texture.as_raw() as usize;
+    assert_ne!(fresh, raw);
+    ready(&new);
+    drop(new);
+    assert!(crate::resource::ORPHANED[0].load(std::sync::atomic::Ordering::Relaxed) > noted, "noted");
+    assert_eq!(shows(), Some(raw));
+    // Not yet: the ways that made slots show the new copy have their time.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(heap.texture_slots_orphaned(), 0);
+    assert_eq!(shows(), Some(raw));
+    std::thread::sleep(std::time::Duration::from_millis(crate::resource::ORPHAN_AFTER_MS + 300));
+    assert_eq!(heap.texture_slots_orphaned(), 1);
+    assert_eq!(shows(), Some(fresh), "the new copy");
+    assert_eq!(heap.made.get(2), Some(key), "made from the same record");
+    // Shows the new one: nothing to do again.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(heap.texture_slots_orphaned(), 0);
+    crate::soft::title_memory_soft(at, len, false);
+}
+
 /// A slot whose upload has run, but whose memory is not mapped at that
 /// moment, is in the queue again: nothing else would look at it.
 #[test]

@@ -2351,6 +2351,10 @@ fn join(ranges: &mut Vec<(u64, u64)>) {
 /// slot ([`HostHeap::tabled`]).
 const TABLED_FRAMES: u64 = 240;
 
+/// Title slots [`HostHeap::texture_slots_orphaned`] looks at in a pass: an
+/// atomic load each, a search of the few copies due only where one is held.
+const ORPHAN_PART: u32 = 1 << 15;
+
 /// Frames a write of a table's slot waits in the queue for the draw that
 /// reads it, before the slot is taken for one shaders pick by index.
 /// Frames as `crate::frame::current` counts them: in its opening cutscene
@@ -4226,6 +4230,106 @@ impl HostHeap {
             self.textures.of(slot).changed(slot, frame, frame + 1);
         }
         slots.len()
+    }
+
+    /// Slots that still show a host copy its texture replaced a few seconds
+    /// ago (`VICTORY_ORPHAN_LET_GO`, `crate::resource::orphans_due`): each
+    /// is made again from the view it was made from, as a flip makes it
+    /// ([`HostHeap::texture_slots_flip`]), once the texture's new copy has
+    /// landed, so it lets go of the old one and its block can go back. The
+    /// record the slot is made from stays (a draw that reads it through a
+    /// table finds it made, and makes nothing: so such slots kept their old
+    /// copy for good). One that waits for the new copy is looked at again
+    /// at the next round. The title's slots in parts, [`ORPHAN_PART`] a
+    /// pass. Returns how many it made.
+    pub(crate) fn texture_slots_orphaned(&self) -> usize {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        static FROM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        static DUE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        if self.sampler || self.count == 0 || !crate::resource::orphan_let_go() {
+            return 0;
+        }
+        let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut from = FROM.load(Relaxed);
+        if from >= self.count {
+            from = 0;
+        }
+        // A new round from the first slot, with the copies due now (none
+        // when asked within 250 ms of the last time: the next pass asks).
+        if from == 0 {
+            *due = crate::resource::orphans_due(crate::resource::ORPHAN_AFTER_MS);
+            if due.is_empty() {
+                FROM.store(0, Relaxed);
+                return 0;
+            }
+        }
+        let end = from.saturating_add(ORPHAN_PART).min(self.count);
+        FROM.store(end, Relaxed);
+        let found: Vec<(u32, usize)> = (from..end)
+            .filter_map(|index| {
+                let raw = self.kept.get(index as usize)?.load(Acquire) as usize;
+                (raw != 0 && due.binary_search(&raw).is_ok()).then_some((index, raw))
+            })
+            .collect();
+        drop(due);
+        let finished = crate::host::submissions().1;
+        let mut made = 0;
+        for (index, raw) in found {
+            let done = self.remake_orphaned(index, raw, finished);
+            crate::resource::orphan_shown(raw, done);
+            made += usize::from(done);
+        }
+        made
+    }
+
+    /// [`HostHeap::texture_slots_orphaned`] of slot `index`, if it still
+    /// shows the copy at `raw` and is made from a texture's view whose new
+    /// copy has landed (submission `finished` has run).
+    fn remake_orphaned(&self, index: u32, raw: usize, finished: u64) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        let _made = self.made.lock(index);
+        let Some(key) = self.made.get(index).filter(|&k| k != 0) else {
+            return false;
+        };
+        if self.kept.get(index as usize).is_none_or(|p| p.load(Acquire) as usize != raw) {
+            return false;
+        }
+        let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
+            return false;
+        };
+        let texture = match &view {
+            View::Placed(false, resource, desc) if resource[0] != 1 => {
+                crate::resource::placed_known(placed_address(desc), resource)
+            }
+            View::Shader(resource, _) => Some(*resource as crate::object::This),
+            _ => None,
+        };
+        let Some(texture) = texture else {
+            return false;
+        };
+        // Its new copy made (not made here: that would take the card's
+        // memory for a slot nothing may read), not this one, and landed.
+        let Some(copy) = crate::resource::made_copy(texture) else {
+            return false;
+        };
+        if windows::core::Interface::as_raw(&copy.texture) as usize == raw
+            || crate::resource::copy_ready_for_flip(texture, finished) != Some(0)
+        {
+            return false;
+        }
+        drop(copy);
+        let Some(kept) = make(&view, self.at(index)) else {
+            return false;
+        };
+        if kept.as_ref().is_some_and(|k| windows::core::Interface::as_raw(k) as usize == raw) {
+            return false;
+        }
+        self.put(index);
+        self.quick_is(index, 0);
+        self.note_tlas_slot(index, None);
+        self.keep(index, kept);
+        self.quick_is(index, key);
+        true
     }
 
     /// Takes the ranges of title memory written behind the guards' back

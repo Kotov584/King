@@ -185,3 +185,77 @@ speech mouths stay still" as a known issue on the RX 9070 XT.
   off for that run. Turning it off saved no frame time (49 against 49-50 fps at the
   same spot), and without it shaded sides went near black, foliage red-tinted and
   bright blocks showed along shorelines.
+
+## Sparse texture blocks given back over the line (2026-12-08)
+
+- From play-1796766753 (RX 9070 XT 16 GB, 32 GB RAM, 14:55:30): budget 13,886 MB,
+  line 11,803 MB (85 %), in use 11,964 MB (86 %), 6,221 MB of PC memory shared with
+  the card. In 19 looks in a row it was over the line and the drain let go of 46
+  textures, 2 MB, and gave back no block. Texture blocks 2,992 MB, holes 1,804 MB
+  (61 %), 1,294 MB of them in 43 blocks of 32 MiB under half full; 37 of those held
+  nothing held (1,132 MB of holes). Repacking had moved 5,823 copies (1,196 MB).
+- Over the line, the sweep now first empties whole sparse blocks of copies nothing
+  holds and nothing used for 2 s, up to what is over the line (less what is going
+  back already) plus four blocks a look; then the drain as before, less what that
+  gave back. Under the line, from 80 %, as before. `VICTORY_POOL_EVACUATE=0` turns
+  both off. They count in the ledger's "emptied ... since the start" and in the
+  policy line's "let go over the line". (`crates/victory-gpu/src/vram.rs`,
+  `evacuation`; `crates/victory-gpu/src/resource.rs`, `let_go_idle`,
+  `sweep_textures`.)
+- The census in the same log found no copy used lately or idle in those 37 blocks
+  at all (0 MB and 0 MB): their ~109 MB of live bytes belong to no copy the
+  textures' table has. Those are most likely old copies replaced by the repacking,
+  by a copy with more levels or by one without the levels the title let go of
+  (`REPLACED`), that a slot or a list still shows; neither the sweep nor the
+  repacking can see them. So this change alone may not empty those blocks. The
+  ledger line now says how much of the sparse blocks' live bytes is no texture's
+  copy now and how many blocks hold only such, to show this in the next run.
+- Not changed: no shader changes, so no re-warm.
+
+## Replaced copies that slots still show are let go (2026-12-08)
+
+- From play-1796768177 (the sparse-blocks build, 15:16-15:19): 32 sparse blocks under
+  half full; 23 of them held nothing held (700 MB of holes), and those same 23 held
+  only bytes that are no texture's copy now, 44 MB in all, for minutes. Holes 1,393 MB
+  (51 %, from 61 %); the evacuation emptied 88 textures, 11 MB.
+- Cause: a copy replaced by one with more levels (`want_level`), by the repacking
+  (`repack_sparse`) or by one without the levels the title let go of (`shrink_held`)
+  leaves the textures' table, but a descriptor slot that shows it keeps a reference
+  (`HostHeap::kept`), and the copy's piece of its block goes only with the last one.
+  The repacking makes the moved texture's slots due through the remapping, but that
+  leaves out slots draws read through a table ("left to their draws"), and a draw
+  that finds its slot made from the same record makes nothing. So such slots showed
+  the old copy, and kept its block, for good.
+- Now (`VICTORY_ORPHAN_LET_GO`, on; `0`: off): every replaced copy with memory of
+  its own is noted with one reference (`resource::note_orphan`). From 3 s after it
+  was replaced, the texture pass walks the title's slots (32,768 a pass) for those
+  that still show one, and makes each again from the record it was made from, as a
+  flip does, only once the texture's new copy exists and has landed
+  (`copy_ready_for_flip`): no gray stand-in, no unfilled memory, no copy made for
+  it. One whose new copy is not there yet is looked at in the next round. The note
+  is dropped once nothing else holds the copy, and the copy goes after the running
+  submissions. (`crates/victory-gpu/src/resource.rs`, `orphans_due`;
+  `crates/victory-gpu/src/descriptor/host.rs`, `texture_slots_orphaned`,
+  `remake_orphaned`; `crates/victory-gpu/src/draw.rs`, after the flips.)
+- New ledger line, "replaced copies no texture has (orphans, VICTORY_ORPHAN_LET_GO=1,
+  on)": copies noted and MB; freed and MB, and of those the ones a slot showed until
+  the pass made it again; slots made again; times a slot waited for the new copy;
+  blocks of textures empty once they went; noted now. The census's "no texture's
+  copy now" figure should fall toward 0 and the 23 blocks go back.
+- Stutter in the same log (109 frames over 50 ms, against 44): most of it was
+  15:18:17-15:18:33, while the title streamed a new area in. Its texture level pool
+  went from 2,265 MB to 3,852 MB (limit 3,977), our texture refreshes took 10-18 ms a
+  frame (2-4 ms otherwise), copies up to 7.6 ms / 64 MB a frame, and 34, 32 and 13
+  new pipelines were built at 15:18:18, :22 and :26. The card went to 90 % (12,896 MB,
+  over the line in 40 of 50 looks) and the sweep let go of 29,229 textures in those
+  5 s. Not the evacuation: it emptied nothing after 15:17:06. The repacking moved
+  about 100 MB per 5 s then, the same as at quiet times. The let-go itself is not the
+  stall either: at 15:18:32-15:18:42 the sweep let go of 17,866 and 18,606 textures
+  with no frame over 45 ms. So nothing was tuned for it in this build.
+- Tests: new `a_table_slot_lets_go_of_a_replaced_copy` (a table's slot that shows a
+  replaced copy is made again from its view once the new copy has landed, not
+  before 3 s, and only once). The vram, pool, resource and descriptor-host tests
+  pass (170). In the whole `victory-gpu` lib, 897 pass and one fails:
+  `list::groups::gpu::strip_depth_write_avoids_target_drain_and_preserves_companion_or_other_writes`.
+  It is in a file this change does not touch, and it fails on its own as well.
+- Not changed: no shader changes, so no re-warm.

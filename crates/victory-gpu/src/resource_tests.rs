@@ -1721,7 +1721,24 @@ fn the_census_tells_held_from_merely_used_in_sparse_blocks() {
         (2, 40 * MB, Pinned::Held),
     ];
     let c = census_of(&textures, &live, size);
-    assert_eq!(c, [2, 4 * MB, 2 * MB, 10 * MB, 1, 58 * MB]);
+    assert_eq!(c, [2, 4 * MB, 2 * MB, 10 * MB, 1, 58 * MB, 0, 0]);
+}
+
+/// Live bytes of sparse blocks that no texture's copy in the table accounts
+/// for (replaced copies a slot still shows): counted apart, and a block
+/// holding only such counts as one the sweep cannot see into.
+/// play-1796766753: 37 sparse blocks with no held copy, and no copy used
+/// lately or idle in any of them.
+#[test]
+fn the_census_tells_copies_the_table_no_longer_has() {
+    const MB: u64 = 1 << 20;
+    let size = 32 * MB;
+    // Block 0: 3 MB live, none in the table. Block 1: 5 MB live, 2 MB in
+    // the table (idle). Block 2: full.
+    let live = [3 * MB, 5 * MB, 20 * MB];
+    let textures = [(1, 2 * MB, Pinned::Idle), (2, 20 * MB, Pinned::Held)];
+    let c = census_of(&textures, &live, size);
+    assert_eq!(c, [2, 0, 0, 2 * MB, 2, 29 * MB + 27 * MB, 3 * MB + 3 * MB, 1]);
 }
 
 /// A placed texture viewed from a later level has a host copy of that
