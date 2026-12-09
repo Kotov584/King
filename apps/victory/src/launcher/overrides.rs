@@ -63,9 +63,9 @@ pub(super) const CATALOG: &[OverrideSpec] = &[
     // --- Graphics & Lighting ---
     OverrideSpec {
         key: "VICTORY_AMBIENT",
-        default: "0.8",
+        default: "0",
         category: "Graphics & Lighting",
-        desc: "Indirect lighting stand-in strength (0.0 disables, default 0.8).",
+        desc: "Indirect lighting stand-in strength (0 disables, the default; 1 or a share such as 0.8 turns it on).",
         hints: &["0.0", "0.8", "1.2"],
     },
     OverrideSpec {

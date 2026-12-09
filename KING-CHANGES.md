@@ -327,3 +327,31 @@ Tests:
 - `emit::lower::tests::a_loop_budget_counts_back_edges_into_one_slot_and_validates`: DXIL validated with dxil.dll; the scope ends after the call.
 - `pipeline::make::tests::the_amd_hang_shader_runs_budgeted_unless_forced_plain_or_the_form_is_off`.
 - `pipeline::compile_probe` (ignored; makes a pipeline on the card).
+
+### Follow-up: the budgeted form is off by default again (2026-12-08, 17:10)
+
+The first run with the budgeted form hung the card at the shader's first dispatch (play-1796774291):
+
+| Time | Event |
+|---|---|
+| 16:58:11 | Run starts |
+| 16:58:45 | Budget logged; first dispatch dropped, still waiting for the pipeline (4,000 groups) |
+| 17:03:32.359 | Pipeline made, after 286,861 ms; the pipeline library could not store it (0x80070057) |
+| 17:03:34.984 | Device removed (`DXGI_ERROR_DEVICE_HUNG` 0x887A0006); the submitting thread had been idle for 2,584 ms |
+
+`VICTORY_AMD_HANG_FORM` now defaults to off, and `=1` turns the form on. The shader is left out as before, with the same build of everything else.
+
+The next test is `VICTORY_AMD_HANG_FORM=1 VICTORY_AMD_HANG_BUDGET=64`. If the card still hangs at 64 iterations a lane, the loops are not the cause and the driver's code for this shader is.
+
+## King's own lighting layer off by default (2026-12-08, 17:25)
+
+The boat and the player were near black with RT on and with RT off. larp-amd 4.6 (commit d9a350d), which the owner says lights them as the console does, has neither of King's two passes over the title's indirect light. Both are now off by default:
+
+- **The no-RT stand-in** (`crate::ambient`, `VICTORY_AMBIENT`): its own indirect light, crease shading and low-light fill. The launcher's BASE set, `scripts/play.ps1` and `scripts/portable/victory-settings.cmd` set it to 0.8; they now set 0. `VICTORY_AMBIENT=1`, or a share such as 0.8, turns it on again.
+- **The RT clean pass** (`clean_rt`, `VICTORY_RT_CLEAN`): it rewrote the title's resolved diffuse light where it judged pixels magenta. It is now off unless `VICTORY_RT_CLEAN=1` (or `on`).
+
+With both off, no King pass runs after the title's indirect-light dispatches (`ambient::wanted_after` is false). Checked for other King passes that could darken the picture: `VICTORY_EXPOSURE` is a presentation offset, unset with nothing saved in overlay.txt; HDR10 is off; the light probe (`lightprobe.rs`) only reads.
+
+Not ported from larp: its RT replacement shaders (King translates all of them: "fell back 0"), `heap_first_lane` (same in both), the loop limits (same), and the RX 9000 leave-out of mesh 06a8af4c912176a2 (no King log shows it crashing).
+
+Tests: `ambient` group (9) and the launcher group (46) pass.

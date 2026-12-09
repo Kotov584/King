@@ -820,9 +820,14 @@ fn amd_hang_forced() -> bool {
     *FORCE_ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_SHADERS").is_some_and(|v| v == "1"))
 }
 
-/// King: the [`AMD_HANG`] shaders run in a budgeted translation
-/// (`victory_shader::emit::with_loop_budget`) instead of being left out,
-/// unless `VICTORY_AMD_HANG_FORM=0` (left out again, as before).
+/// King: with `VICTORY_AMD_HANG_FORM=1` the [`AMD_HANG`] shaders run in a
+/// budgeted translation (`victory_shader::emit::with_loop_budget`) instead
+/// of being left out. Off by default again: with the default budget of
+/// 4,096 the card hung 2.6 s after the pipeline was made, at its first
+/// dispatch of 4,000 groups (play-1796774291: made 17:03:32.359, the device
+/// removed 17:03:34.984, `DXGI_ERROR_DEVICE_HUNG`). A much lower
+/// `VICTORY_AMD_HANG_BUDGET` (64) tells a runaway loop from a shader the
+/// driver makes wrong: if that hangs too, the budget is not what is missing.
 ///
 /// `39f0e9aeb156a61c` has a loop in a loop in a loop (an inner one of 1,355
 /// blocks, about 400 exits to two places); each stops at 4,096 iterations
@@ -838,7 +843,7 @@ fn amd_hang_forced() -> bool {
 /// from then on (made again: 0.0 s).
 fn amd_hang_form() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_some_and(|v| v == "1"))
 }
 
 /// The iterations of all its loops together a lane of an [`AMD_HANG`] shader

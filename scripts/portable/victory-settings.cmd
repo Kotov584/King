@@ -18,7 +18,7 @@ if not defined VICTORY_FIDELITYFX_DIR if exist "%~dp0fidelityfx\amd_fidelityfx_u
 rem Base settings.
 set VICTORY_TEXTURE_NO_WAIT=1
 set VICTORY_RELAY_COPY=1
-set VICTORY_AMBIENT=0.8
+set VICTORY_AMBIENT=0
 rem The title's own 30 fps cap (0 uncaps, 16.667 for 60).
 set VICTORY_FRAME_INTERVAL_MS=33.333
 

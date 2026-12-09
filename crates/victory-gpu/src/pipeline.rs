@@ -197,7 +197,7 @@ impl Shader {
                     // would bring back what the form is for.
                     if make::amd_hang_budget_for(&self.hash).is_some() {
                         if crate::shader_replace::key_digest(&self.hash, self.stage).is_some() {
-                            tracing::info!(hash = %self.hash, "a replacement file for this shader is not used: it runs in its loop-budgeted form (VICTORY_AMD_HANG_FORM=0 leaves it out again)");
+                            tracing::info!(hash = %self.hash, "a replacement file for this shader is not used: it runs in its loop-budgeted form (VICTORY_AMD_HANG_FORM=1; unset leaves it out)");
                         }
                     } else {
                         let _ = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);

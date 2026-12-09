@@ -716,7 +716,7 @@ fn host_shader_as(container: &[u8], mask: Option<PixelMask>) -> Result<HostShade
     if mask.is_none() {
         let hash = &blake3::hash(container).to_hex()[..16];
         if let Some(budget) = crate::pipeline::amd_hang_budget_for(hash) {
-            tracing::info!(hash, budget, "this shader's loops share one budget of iterations a lane (VICTORY_AMD_HANG_FORM=0: left out again; VICTORY_AMD_HANG_BUDGET)");
+            tracing::info!(hash, budget, "this shader's loops share one budget of iterations a lane (VICTORY_AMD_HANG_FORM=1 asked for it; unset: left out; VICTORY_AMD_HANG_BUDGET)");
             return victory_shader::emit::with_loop_budget(budget, || translate(container));
         }
     }

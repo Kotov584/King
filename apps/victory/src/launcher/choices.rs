@@ -10,7 +10,9 @@ pub(super) type Set = &'static [(&'static str, &'static str)];
 const BASE: Set = &[
     ("VICTORY_TEXTURE_NO_WAIT", "1"),
     ("VICTORY_RELAY_COPY", "1"),
-    ("VICTORY_AMBIENT", "0.8"),
+    // King: off (was 0.8): with the stand-in the boat and the player came
+    // out near black; `VICTORY_AMBIENT=1` (or a share) in Extra turns it on.
+    ("VICTORY_AMBIENT", "0"),
     ("VICTORY_FRAME_INTERVAL_MS", "33.333"),
 ];
 const SAFE: Set = &[("VICTORY_UNDER_WIDE", "0"), ("VICTORY_LAND_ECHO", "0")];
@@ -925,6 +927,8 @@ mod tests {
         // drops PC_QUALITY's hardcoded VICTORY_TITLE_QUALITY binary lock so the Low
         // preset applies cleanly across all knobs while staying live-editable in F1.
         assert_eq!(opt["VICTORY_PERFORMANCE_MODE"], "1");
+        // King: the indirect-light stand-in is off by default.
+        assert_eq!(opt["VICTORY_AMBIENT"], "0");
         assert!(!opt.contains_key("VICTORY_TITLE_QUALITY"));
         // With Performance mode off and PC High quality on, VICTORY_TITLE_QUALITY applies.
         let pc_only = Choices { performance_mode: false, ..Choices::default() }.settings(false);
