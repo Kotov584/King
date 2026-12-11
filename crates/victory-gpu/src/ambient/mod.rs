@@ -387,11 +387,14 @@ pub(crate) fn probe_floor() -> f32 {
 /// front of a far one (39f0 did, in probe layers 1-3: all -1 in the boat
 /// shot), so the near thing's edge pixels take the far probe's light: bright
 /// stair-step blocks on hands and shoulders against water and sky
-/// (2026-12-11). On unless `VICTORY_EDGE_FIX=0`.
+/// (2026-12-11). On unless `VICTORY_EDGE_FIX=0`, and only where the stand-in
+/// runs: where the title's own generator runs (NVIDIA) it places those
+/// probes itself and the light is left as it is.
 pub(crate) fn edge_fix_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = rt_clean_asked(std::env::var("VICTORY_EDGE_FIX").ok().as_deref());
+        let on = rt_clean_asked(std::env::var("VICTORY_EDGE_FIX").ok().as_deref())
+            && crate::pipeline::probe_rays_stand_in_here();
         tracing::info!(on, "edge light fix: near edges keep the light of their own surface (VICTORY_EDGE_FIX; 0: off)");
         on
     })

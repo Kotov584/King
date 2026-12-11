@@ -900,6 +900,12 @@ pub(crate) fn probe_rays_stand_in_for(hash: &str) -> bool {
         && super::probe_rays::wanted()
 }
 
+/// King: whether this host runs the probe ray stand-in (AMD, `VICTORY_PROBE_RAYS`
+/// not 0); false where the title's own generator runs (NVIDIA).
+pub(crate) fn probe_rays_stand_in_here() -> bool {
+    probe_rays_stand_in_for(AMD_HANG[0])
+}
+
 fn amd_hang_left_out(shaders: &[Arc<Shader>]) -> bool {
     let (nvidia, forced, form) = (victory_shader::emit::nvidia_mode(), amd_hang_forced(), amd_hang_form());
     shaders

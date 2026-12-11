@@ -1490,6 +1490,16 @@ fn create() -> windows::core::Result<Host> {
         }
         let detected_nvidia = victory_shader::emit::host::is_nvidia(&device);
         victory_shader::emit::set_host_nvidia(detected_nvidia);
+        // King: an NVIDIA card told it is not one (`VICTORY_NVIDIA=0`, e.g.
+        // settings from an AMD PC or typed in Extra) runs the AMD paths: no
+        // NVIDIA heap cap, the probe ray stand-in in place of the title's
+        // own generator. The launcher sets it from the card it finds; this
+        // can't tell where the value came from, so it is said, not changed.
+        if detected_nvidia && nvidia_turned_off(std::env::var("VICTORY_NVIDIA").ok().as_deref()) {
+            tracing::warn!(
+                "an NVIDIA card with VICTORY_NVIDIA=0: King runs its AMD paths on it (a black or broken picture is likely); remove VICTORY_NVIDIA=0 from Extra or the start script"
+            );
+        }
         // The console's float forms as the card's own (`VICTORY_HOST_FLOAT`):
         // off unless asked, and only on an NVIDIA host.
         if detected_nvidia && victory_shader::emit::host_float() != 0 {
@@ -1676,8 +1686,21 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     }
 }
 
+/// Whether `VICTORY_NVIDIA` asks NVIDIA mode off (as `nvidia_mode` reads it).
+fn nvidia_turned_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim(), "0" | "off" | "false"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nvidia_mode_turned_off_is_noticed() {
+        assert!(super::nvidia_turned_off(Some("0")));
+        assert!(super::nvidia_turned_off(Some(" off ")));
+        assert!(!super::nvidia_turned_off(Some("1")));
+        assert!(!super::nvidia_turned_off(None));
+    }
+
     /// The console's PRESENT bit is the host's PRESENT (0); its other bits
     /// are the host's, and its compression hints are dropped.
     #[test]

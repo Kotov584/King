@@ -983,7 +983,7 @@ mod make;
 #[cfg(windows)]
 mod probe_rays;
 pub(crate) use make::amd_hang_budget_for;
-pub(crate) use make::{amd_hang_left_out_here, amd_hang_listed};
+pub(crate) use make::{amd_hang_left_out_here, amd_hang_listed, probe_rays_stand_in_here};
 #[cfg(all(test, windows))]
 mod compile_probe;
 #[cfg(windows)]
