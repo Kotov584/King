@@ -8281,6 +8281,8 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
                 || crate::resource::alias_of(*resource as This)
                     .is_some_and(|source| crate::texture::alias(list, *resource as This, source));
             let tracked = direct.unwrap_or(*resource as This);
+            #[cfg(windows)]
+            crate::capture::note_read(*resource as This);
             // (Its flags looked at under the resource's lock, without a new
             // reference to the copy.)
             if !aliased && crate::resource::host_copy_with(*resource as This, |t| t.flags() & 0x7 == 0) == Some(true) {

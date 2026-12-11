@@ -410,3 +410,33 @@ Textures are named, not saved. `dispatch_probe` with `KING_PROBE_CAPTURE=<that f
 With king.exe closed, `dispatch_probe` replayed `KING_PROBE_CAPTURE=shot-1796973385-f9642\dispatch-39f0e9aeb156a61c-0`, one run at a time. Budget 64 and budget 4096 both took 0.5 ms from 1 to 3,600 groups. Nothing reset.
 
 All 38 views were found. The buffers the CPU writes hold data: the loop count at byte 500 is 4, plus the scene and constant buffers. The buffers earlier GPU passes make are all zeros in title memory: the per-group records (cb1+320), the probe lists (cb1+160, cb1+64/96, cb0+384/1600), and the three it writes. King keeps those on the card only, so the replay ran with every record at zero. That shows nothing about the hang, which needs the card's copies of those buffers. The shader stays left out. No stand-in is built yet: the format of its output grid can't be read from zeros.
+
+### F10 reads the card's copies; replay with real probe data (2026-12-11, 00:40)
+
+When a buffer has a host copy (`shadow::Shadow::card_place`), an F10 shot now also saves the card's bytes of it as `card-<addr>.bin`. The replay prefers those. The boat shot `shot-1796974541-f8567` holds 1,418 live probe records of 3,600; the other 2,182 are -1, the early exit.
+
+With king.exe closed, `dispatch_probe` (which now reads back what the shader wrote) ran one at a time:
+- budget 64, then 4096;
+- 1 to 3,600 groups;
+- 0.5 ms each;
+- no reset.
+
+The shader worked: 726,000 of 1.84 M dwords of cb1+384 were written, plus the atomic count at cb1+448.
+
+The game hung with budget 4096 on 2026-12-08, and the replay doesn't. So the difference lies in what the replay lacks:
+- the 17 textures (the replay gives them stand-in bytes);
+- the typed views' real formats (it reads all of them as RGBA32F).
+
+The shader stays left out by default (`VICTORY_AMD_HANG_FORM=1` turns it on). Budget 64 has not been tried in the game.
+
+Binoculars, `shot-1796974748-f17908`:
+- The lighting (339, R11G11B10) and the half-size colour (370) are right.
+- The first wrong target is 364 (RGBA8, the zoom view with "ZOOM" drawn), then 406 (the final picture).
+- So the false colour is made in the binocular pass's last steps, not in the lighting.
+- The log has no mismatched placed views (`a placed texture lies where…`).
+
+### Shader 39f0e9aeb156a61c on by default at budget 64 — an in-game test the owner chose (2026-12-11, 00:47)
+
+The owner answered "Yes, try it in game" to trying the budgeted form at loop limit 64. `VICTORY_AMD_HANG_FORM` is now on unless it is `0`, and `VICTORY_AMD_HANG_BUDGET` defaults to 64. The build is swapped in as 59E5E888…; the build before it is `king-backup-20261211-0047.exe`.
+
+An F10 shot now also writes `passes.txt`: in order, the textures shaders read (`read <title texture> <w>x<h> f<format>`) and the targets they write (`write <title texture>`). The addresses are the ones in the saved targets' file names. This is for the rainbow binocular view: it shows what the pass that writes 364 reads.

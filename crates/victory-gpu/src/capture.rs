@@ -529,6 +529,7 @@ pub(crate) fn finish_shot(frame: u64) {
     if let Some(dir) = &dir {
         let saved = dump_targets_in(frame, dir);
         let dispatches = save_dropped(dir);
+        save_passes(dir);
         tracing::info!(frame, saved, dispatches, dir = %dir.display(), "F10 shot saved");
     }
     SHOT.store(u64::MAX, Relaxed);
@@ -676,10 +677,46 @@ fn noting(frame: u64) -> bool {
     shot(frame) || dump_on() && listed(frame)
 }
 
+/// King: an F10 shot's order of what draws and dispatches read and write
+/// (`passes.txt`): `read <texture>` and `write <texture>`, the title's
+/// texture addresses the saved targets' file names carry; repeats in a row
+/// are written once.
+static PASSES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_pass(line: String) {
+    let mut passes = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    if passes.len() < 200_000 && passes.last() != Some(&line) {
+        passes.push(line);
+    }
+}
+
+/// Notes a texture a shader of the shot's frame reads.
+pub(crate) fn note_read(resource: crate::object::This) {
+    if resource.is_null() || !shot(crate::queue::presented() + 1) {
+        return;
+    }
+    let d = crate::resource::host_resource(resource).map(|t| {
+        // SAFETY: a live resource.
+        let d = unsafe { t.GetDesc() };
+        format!("{}x{} f{}", d.Width, d.Height, d.Format.0)
+    });
+    note_pass(format!("read {:#x} {}", resource as usize, d.unwrap_or_default()));
+}
+
+fn save_passes(dir: &std::path::Path) {
+    let passes = std::mem::take(&mut *PASSES.lock().unwrap_or_else(|e| e.into_inner()));
+    if !passes.is_empty() {
+        let _ = std::fs::write(dir.join("passes.txt"), passes.join("\n"));
+    }
+}
+
 /// Notes a title texture the frame being built renders to or writes.
 pub(crate) fn note_target(resource: crate::object::This) {
     if resource.is_null() || !noting(crate::queue::presented() + 1) {
         return;
+    }
+    if shot(crate::queue::presented() + 1) {
+        note_pass(format!("write {:#x}", resource as usize));
     }
     let mut targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     if !targets.iter().any(|&(r, _)| r == resource as usize)

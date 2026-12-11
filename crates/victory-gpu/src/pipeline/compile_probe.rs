@@ -575,6 +575,33 @@ fn dispatch_probe() {
                 Err(e) => panic!("{g} groups: {e}"),
             }
         }
+        // What the last run wrote: each written view's dwords that differ
+        // from what it began with (none at all: the groups did no work).
+        let back = make(D3D12_HEAP_TYPE_READBACK, &buffer_desc(D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
+        alloc.Reset().expect("allocator");
+        list.Reset(&alloc, None).expect("list");
+        list.ResourceBarrier(&[crate::host::transition(
+            &write,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        )]);
+        list.CopyBufferRegion(&back, 0, &write, 0, bytes);
+        run(&list).expect("written buffer read back");
+        let mut got = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut got)).expect("map back");
+        let after = std::slice::from_raw_parts(got.cast::<u32>(), (bytes / 4) as usize);
+        let before = std::slice::from_raw_parts(at.cast::<u32>(), (bytes / 4) as usize);
+        for (i, &(kind, word, offset)) in HANG_VIEWS.iter().enumerate() {
+            if !matches!(kind, Kind::RwTyped | Kind::RwRaw) {
+                continue;
+            }
+            let (off, len) = places[i];
+            let range = (off / 4) as usize..((off + len) / 4) as usize;
+            let changed = range.clone().filter(|&k| after[k] != before[k]).count();
+            let sample: Vec<String> =
+                range.filter(|&k| after[k] != before[k]).take(6).map(|k| format!("{:08x}", after[k])).collect();
+            eprintln!("written {kind:?} word {word} +{offset}: {changed} of {} dwords changed {sample:?}", len / 4);
+        }
     }
 }
 

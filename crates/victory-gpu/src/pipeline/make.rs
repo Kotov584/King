@@ -820,7 +820,7 @@ fn amd_hang_forced() -> bool {
     *FORCE_ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_SHADERS").is_some_and(|v| v == "1"))
 }
 
-/// King: with `VICTORY_AMD_HANG_FORM=1` the [`AMD_HANG`] shaders run in a
+/// King: on by default since 2026-12-11 (budget 64; the owner chose to try it in game after a replay of the real frame ran in 0.5 ms); `VICTORY_AMD_HANG_FORM=0` leaves them out again. With the form on the [`AMD_HANG`] shaders run in a
 /// budgeted translation (`victory_shader::emit::with_loop_budget`) instead
 /// of being left out. Off by default again: with the default budget of
 /// 4,096 the card hung 2.6 s after the pipeline was made, at its first
@@ -843,7 +843,7 @@ fn amd_hang_forced() -> bool {
 /// from then on (made again: 0.0 s).
 fn amd_hang_form() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_none_or(|v| v != "0"))
 }
 
 /// The iterations of all its loops together a lane of an [`AMD_HANG`] shader
@@ -856,7 +856,7 @@ fn amd_hang_budget() -> u32 {
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|&n| n > 0)
-            .unwrap_or(1 << 12)
+            .unwrap_or(64)
     })
 }
 
