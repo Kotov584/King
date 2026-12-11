@@ -1112,6 +1112,7 @@ pub(crate) struct Views {
 /// King: with hardware ray tracing on, rewrites the magenta pixels of the
 /// title's resolved diffuse light (`clean_rt` in `hlsl_ext`).
 fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
+    list.time_tag("king_rt_clean");
     if views.format != 42 || views.size[0] == 0 || views.size[1] == 0 {
         return false;
     }
@@ -1161,6 +1162,7 @@ fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
 /// Runs the appropriate no-RT stand-in pass(es) immediately after the title's
 /// compute dispatch of `role`.
 pub fn after(list: &HostList, role: Role, views: &Views) -> bool {
+    list.time_tag("king_ambient");
     use std::sync::atomic::Ordering;
     let Some(pass) = pass() else {
         return false;

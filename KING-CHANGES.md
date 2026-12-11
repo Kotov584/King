@@ -651,3 +651,34 @@ Bounded: 8 neighbours, 3 layers. Card replay of the boat capture: 0.5 ms for 360
 - Test: `the_discord_status_is_offered_and_kept`.
 
 More rays per probe: not done. The tracer reads 64 slots per probe (`g*128 + lane%64`), and the ray count goes into `probes[g]` and the tile counters, which size the tracer's work. Raising it changes the title's budgets without a way to see the cost here.
+
+### FPS from the logs (2026-12-11, 05:13)
+
+I took the `[gpu] … fps` lines from the last 6 days of focused play (draws ≥ 1000) and compared medians:
+
+| Setup | Samples | FPS | prep | idle | thin |
+|---|---|---|---|---|---|
+| native, Performance mode on, RT on | 1069 | 48.9 | 4.5 | 9.0 | 3.7 |
+| native, Performance mode off, RT on | 333 | 46.9 | 4.8 | 9.2 | 4.2 |
+| quality, Performance mode on, RT on | 52 | 65.2 | 3.8 | 4.5 | 2.1 |
+
+What the columns are:
+- **gpu** (the lane waiting on the card) is 0 in every row, so it isn't shown.
+- **idle** is our submitting thread with nothing to submit: the title is waiting, mostly on the card's fences. It halves at FSR Quality.
+
+What this says:
+- Rendering resolution is the limit, not our CPU side. FSR Quality at 2560×1440 renders at 67% and gave +33%.
+- Performance mode (the Low preset) changes little.
+
+The only change in this build: the overlay's upscaler labels now say the render scale (67/59/50/33%) instead of 4K heights.
+
+### GPU timings on by default (2026-12-11, 05:24)
+
+The owner wants a steady 60 at native. Rendering is the limit there (see "FPS from the logs" above).
+
+No log had per-pass card time, so `VICTORY_GPU_TIMINGS` is now on unless set to 0. Every 5 s it logs the card's time by category and the top 25 pipelines. King's own passes are tagged `king_rt_clean` and `king_ambient`, and the probe stand-in shows under 39f0's hash. Its cost: one timestamp on each pipeline change, at most 512 a list.
+
+Checked and already in place, so not the gap:
+- barriers are joined and precise (gpu_opt);
+- wave64 programs run as wave64 on AMD (`host wave lanes min=32 max=64`);
+- FP16, fast math and the shader optimizer are on (gpu_opt).

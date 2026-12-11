@@ -556,10 +556,10 @@ impl Default for MenuState {
 const FSR_PROFILES: [(&str, &str); 6] = [
     ("off", "Off (Console)"),
     ("native", "Native AA · 100%"),
-    ("quality", "Quality · 1440p"),
-    ("balanced", "Balanced · 1270p"),
-    ("performance", "Performance · 1080p"),
-    ("ultra-performance", "Ultra Perf · 720p"),
+    ("quality", "Quality · 67%"),
+    ("balanced", "Balanced · 59%"),
+    ("performance", "Performance · 50%"),
+    ("ultra-performance", "Ultra Perf · 33%"),
 ];
 const FSR_VERSIONS: [(&str, &str); 2] = [("3", "FSR 3.1"), ("4", "FSR 4 (auto)")];
 

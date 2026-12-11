@@ -26,7 +26,9 @@ const MAX_SPAN_NS: u64 = 500_000_000;
 #[inline]
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_GPU_TIMINGS").is_some_and(|v| v == "1"))
+    // King: on unless `VICTORY_GPU_TIMINGS=0`, so a normal session logs where
+    // the card's time goes (a few hundred timestamps a list at most).
+    *ON.get_or_init(|| !std::env::var_os("VICTORY_GPU_TIMINGS").is_some_and(|v| v == "0"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
