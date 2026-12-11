@@ -360,10 +360,17 @@ pub(super) const CATALOG: &[OverrideSpec] = &[
     },
     OverrideSpec {
         key: "VICTORY_DISCORD_PRESENCE",
-        default: "0",
+        default: "1",
         category: "Gameplay & UI",
-        desc: "Toggle Discord Rich Presence reporting (0 = off, 1 = on).",
+        desc: "Discord status: shows \"GTA VI on PC by King\" in Discord while playing (0 = off, 1 = on). Needs VICTORY_DISCORD_APP_ID.",
         hints: &["0", "1"],
+    },
+    OverrideSpec {
+        key: "VICTORY_DISCORD_APP_ID",
+        default: "",
+        category: "Gameplay & UI",
+        desc: "Discord status: the Application ID of your Discord application (discord.com/developers). Its name is the \"Playing\" title, e.g. GTA VI.",
+        hints: &[],
     },
     // --- Diagnostics ---
     OverrideSpec {
@@ -525,6 +532,22 @@ mod tests {
         let found = filter_catalog("shadow", 0);
         assert!(found.iter().any(|s| s.key == "VICTORY_LOW_SHADOWS"));
         assert!(found.iter().any(|s| s.key == "VICTORY_SHADOW_CASCADES"));
+    }
+
+    #[test]
+    fn the_discord_status_is_offered_and_kept() {
+        let on = lookup("VICTORY_DISCORD_PRESENCE").expect("the Discord status switch");
+        assert_eq!(on.default, "1");
+        assert_eq!(on.hints, &["0", "1"]);
+        assert!(lookup("VICTORY_DISCORD_APP_ID").is_some_and(|s| s.default.is_empty()));
+        // Saved in launcher.txt's Extra line and read back as set.
+        let text = format_extra(&[
+            ("VICTORY_DISCORD_PRESENCE".into(), "0".into()),
+            ("VICTORY_DISCORD_APP_ID".into(), "123456789012345678".into()),
+        ]);
+        let back = parse_extra(&text);
+        assert!(back.contains(&("VICTORY_DISCORD_PRESENCE".into(), "0".into())));
+        assert!(back.contains(&("VICTORY_DISCORD_APP_ID".into(), "123456789012345678".into())));
     }
 
     #[test]

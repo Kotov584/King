@@ -72,7 +72,7 @@ fn lines() -> (String, String) {
         .ok()
         .filter(|v| !v.trim().is_empty());
     (
-        details.unwrap_or_else(|| "Running on PC".to_owned()),
+        details.unwrap_or_else(|| "Playing on PC".to_owned()),
         state.unwrap_or_else(|| format!("King v{}", env!("CARGO_PKG_VERSION"))),
     )
 }
@@ -266,17 +266,33 @@ fn run(app: &str) -> Ended {
 /// Starts the presence helper when it is asked for. Never blocks the caller and
 /// never fails the run: a missing Discord app or a refused ID is just nothing.
 pub(crate) fn start() {
-    if disabled(std::env::var("VICTORY_DISCORD_PRESENCE").ok().as_deref()) {
+    // King: `VICTORY_DISCORD=0` turns it off as well (the launcher's
+    // "Discord status" switch is `VICTORY_DISCORD_PRESENCE`).
+    if disabled(std::env::var("VICTORY_DISCORD_PRESENCE").ok().as_deref())
+        || disabled(std::env::var("VICTORY_DISCORD").ok().as_deref())
+    {
+        tracing::info!("Discord Rich Presence: off (VICTORY_DISCORD_PRESENCE=0)");
         return;
     }
     let Some(app) = app_id(std::env::var("VICTORY_DISCORD_APP_ID").ok().as_deref()) else {
+        tracing::info!(
+            "Discord Rich Presence: no application ID (VICTORY_DISCORD_APP_ID, from discord.com/developers; its name is the \"Playing\" title)"
+        );
         return;
     };
     let spawned = std::thread::Builder::new()
         .name("discord-presence".to_owned())
         .spawn(move || {
-            if let Ended::NoPipe | Ended::Refused = run(&app) {
-                tracing::debug!("Discord Rich Presence: no Discord app took it, or the application ID was refused");
+            // King: again every 30 s when Discord is not running yet or has
+            // gone away (started later, restarted); not after a refused ID.
+            loop {
+                match run(&app) {
+                    Ended::Refused => {
+                        tracing::info!("Discord Rich Presence: the application ID was refused");
+                        return;
+                    }
+                    Ended::NoPipe | Ended::Closed => std::thread::sleep(std::time::Duration::from_secs(30)),
+                }
             }
         });
     if let Err(error) = spawned {
@@ -346,8 +362,8 @@ mod tests {
 
     #[test]
     fn the_activity_names_the_process_and_the_start() {
-        let a = activity_for(7, 1_700_000_000, "Running on PC", "King");
-        assert!(a.starts_with("{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":7,\"activity\":{\"details\":\"Running on PC\",\"state\":\"King\""));
+        let a = activity_for(7, 1_700_000_000, "Playing on PC", "King");
+        assert!(a.starts_with("{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":7,\"activity\":{\"details\":\"Playing on PC\",\"state\":\"King\""));
         assert!(a.contains("\"timestamps\":{\"start\":1700000000}"));
         assert!(a.ends_with("\"nonce\":\"King-7-1700000000\"}"));
     }

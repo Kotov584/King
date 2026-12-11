@@ -639,3 +639,15 @@ Our stand-in left these empty. `probe_rays_edges.dxil` (`-D EDGE_PROBES=1`, `VIC
 - otherwise depth -1 and filler.
 
 Bounded: 8 neighbours, 3 layers. Card replay of the boat capture: 0.5 ms for 3600 groups, no reset. Records written went from 1418 to 7625 dwords. The harness's ray view covers layer 0 only, so layer rays aren't visible there. Not seen in game; the extra probes may cost tracer time.
+
+### Discord status (2026-12-11, 05:00)
+
+`apps/victory/src/discord.rs` already had Rich Presence over the local IPC pipe, in pure Rust. It stays off without `VICTORY_DISCORD_APP_ID`, and no client ID is in the codebase (Discord's "Playing <name>" title is the application's own name). Changes:
+- The default details are "GTA VI on PC by King".
+- It reconnects every 30 s when Discord is not running or goes away, but not after a refused ID.
+- `VICTORY_DISCORD=0` is an alias for off.
+- It logs when it is off or has no ID.
+- Launcher catalog: `VICTORY_DISCORD_PRESENCE` (the Discord status switch) now defaults to 1, and `VICTORY_DISCORD_APP_ID` is added. Both are saved in launcher.txt's Extra line.
+- Test: `the_discord_status_is_offered_and_kept`.
+
+More rays per probe: not done. The tracer reads 64 slots per probe (`g*128 + lane%64`), and the ray count goes into `probes[g]` and the tile counters, which size the tracer's work. Raising it changes the title's budgets without a way to see the cost here.
