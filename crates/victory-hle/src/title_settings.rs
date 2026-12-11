@@ -207,7 +207,21 @@ fn performance_mode_on() -> bool {
 /// levels gave blurry, artifact-ridden distant detail, for little frame time
 /// saved. The user can still lower them by hand in the F1 Graphics menu.
 fn kept_by_performance_mode(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("water")
+    kept_by_performance_mode_with(name, keep_lighting())
+}
+
+/// King: whether Performance mode leaves the light at Series X levels
+/// (`globalIlluminationQuality`, `ambientLightingQuality`, `lightingQuality`;
+/// on unless `VICTORY_PERF_KEEP_LIGHT=0`). At 0 the title's screen probes are
+/// coarser: the light shows in squares (boxes on people, green blocks near
+/// signs), and the logs showed Performance mode gaining only about 2 fps.
+fn keep_lighting() -> bool {
+    std::env::var("VICTORY_PERF_KEEP_LIGHT").map_or(true, |v| v.trim() != "0")
+}
+
+fn kept_by_performance_mode_with(name: &str, light: bool) -> bool {
+    (light && matches!(name, "globalIlluminationQuality" | "ambientLightingQuality" | "lightingQuality"))
+        || name.to_ascii_lowercase().contains("water")
         || matches!(
             name,
             "terrainQuality" | "terrainShadowQuality" | "treeQuality" | "imposterQuality" | "textureQuality" | "mirrorQuality"
@@ -601,8 +615,13 @@ mod tests {
         let high = vec![2u32; KNOBS.len()];
         let changes = low_preset_changes(&high);
         let kept = KNOBS.iter().filter(|k| kept_by_performance_mode(k.name)).count();
-        // 6 water levels + terrain, terrain shadow, tree, imposter, texture, mirror.
-        assert_eq!(kept, 12);
+        // 6 water levels + terrain, terrain shadow, tree, imposter, texture,
+        // mirror; and GI, ambient and lighting (VICTORY_PERF_KEEP_LIGHT).
+        assert_eq!(kept, 15);
+        for name in ["globalIlluminationQuality", "ambientLightingQuality", "lightingQuality"] {
+            assert!(!changes.iter().any(|(n, _)| *n == name), "{name} keeps its level");
+            assert!(!kept_by_performance_mode_with(name, false), "{name} lowered with the switch off");
+        }
         assert_eq!(changes.len(), KNOBS.len() - 1 - kept);
         assert!(!changes.iter().any(|(name, _)| *name == taa::TAA));
         // Water and far detail keep the title's own levels.

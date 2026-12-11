@@ -1880,13 +1880,22 @@ float3 edge_fix(int2 p, float3 c, bool spec) {
     float3 c0 = c, c1 = c;
     uint same = 0;
     bool far = false;
+    // King: the depths first; with no farther surface around (most pixels)
+    // the light is never read (the same result, fewer reads).
+    int2 qs[16];
+    float ds[16];
+    [unroll] for (int k = 0; k < 16; k++) {
+        float a = (k & 7) * 0.78539816 + ((k >> 3) != 0 ? 0.39269908 : 0.0);
+        float r = (k >> 3) != 0 ? 32.0 : 16.0;
+        qs[k] = clamp(p + int2(round(float2(cos(a), sin(a)) * r)), int2(0, 0), int2(width, height) - 1);
+        ds[k] = scene_depth.Load(int3(clamp(int2((float2(qs[k]) + 0.5) * scale), int2(0, 0), dmax), 0));
+        far = far || ds[k] < 0.85 * d0;
+    }
+    if (!far) return c;
     [unroll] for (int i = 0; i < 16; i++) {
-        float a = (i & 7) * 0.78539816 + ((i >> 3) != 0 ? 0.39269908 : 0.0);
-        float r = (i >> 3) != 0 ? 32.0 : 16.0;
-        int2 q = clamp(p + int2(round(float2(cos(a), sin(a)) * r)), int2(0, 0), int2(width, height) - 1);
-        float dq = scene_depth.Load(int3(clamp(int2((float2(q) + 0.5) * scale), int2(0, 0), dmax), 0));
+        int2 q = qs[i];
+        float dq = ds[i];
         if (dq < 0.85 * d0) {
-            far = true;
         } else if (abs(dq - d0) < 0.06 * d0) {
             float3 o = light_at(spec, q);
             if (!ok3(o) || (spec ? garbage(o) : garbage_refl(o))) continue;

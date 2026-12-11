@@ -253,6 +253,16 @@ impl Aggregator {
 
 static AGG: Mutex<Option<Aggregator>> = Mutex::new(None);
 
+/// King: the pipelines of the last top-25 line (their labels), for the F10
+/// shot to keep the inputs of the costliest dispatches
+/// (`crate::capture::note_hot_dispatch`).
+static HOT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether shader `hash` is in a pipeline of the last top-25 line.
+pub(crate) fn hot(hash: &str) -> bool {
+    !hash.is_empty() && HOT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|label| label.contains(hash))
+}
+
 /// Periodically logs aggregated per-frame GPU pass times and the Top-25 slowest PSOs.
 pub(crate) fn line(frames: f64) {
     if !on() {
@@ -299,6 +309,8 @@ pub(crate) fn line(frames: f64) {
     );
     let mut ranked: Vec<(String, u64, u64)> = by_pso.into_iter().map(|(k, (ns, c))| (k, ns, c)).collect();
     ranked.sort_unstable_by_key(|r| std::cmp::Reverse(r.1));
+    *HOT.lock().unwrap_or_else(|e| e.into_inner()) =
+        ranked.iter().take(25).filter(|r| r.0.starts_with('[')).map(|r| r.0.clone()).collect();
     let mut top = String::new();
     for (idx, (name, ns, calls)) in ranked.into_iter().take(25).enumerate() {
         if idx > 0 {

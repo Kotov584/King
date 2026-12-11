@@ -682,3 +682,51 @@ Checked and already in place, so not the gap:
 - barriers are joined and precise (gpu_opt);
 - wave64 programs run as wave64 on AMD (`host wave lanes min=32 max=64`);
 - FP16, fast math and the shader optimizer are on (gpu_opt).
+
+### F10 keeps the costliest dispatches (2026-12-11, 05:50)
+
+The owner chose to keep native and shave 1-2 ms shader by shader. The first session's timings (`play-1796991955.log`) spread about 23 ms of card work flat:
+- compute 10.4 ms, mesh 8.2 ms, vertex 2.0 ms;
+- `indirect_clamp` 0.86 ms (126 passes), `fsr_upscale` 0.65, `hwrt_tlas` 0.37, `hwrt_blas` 0.25, `king_rt_clean` 0.24;
+- no title pipeline over 0.4 ms.
+
+To tune a title shader offline, its inputs are needed:
+- The F10 shot now also keeps up to 8 dispatches of compute pipelines from the last top-25 line (`gpu_timings::hot`), as it keeps the AMD-hang ones: `dispatch-<hash>-<n>`.
+- Each comes with its shaders as given and as translated (`shader-<hash>.<stage>.cdxil` / `.dxil`).
+- The saved buffers are capped at 1 GiB in all.
+- No cost until F10.
+
+### King's own passes (2026-12-11, 05:54)
+
+`edge_fix` in `clean_rt` reads its 16 depths first and returns before any light read when no farther surface is around, which is most pixels. The result is the same, so it has no switch. It's 0.24 ms in the timings; the expected saving is a few hundredths of a ms.
+
+Left as they are, for these reasons:
+- **`indirect_clamp`** (126 passes a frame, ~7 µs each): one batch per list with indirect work, about 206 lists a frame. Fewer passes would mean clamping across lists, or trusting argument buffers, which weakens hang protection.
+- **`hwrt_tlas`**: always a full rebuild by design (stale instance-count and source hazards). The span holds the instance remap and its barriers.
+
+### Less PC memory: 1 MiB windows (2026-12-11, 14:40)
+
+Run `play-1797024654` (RX 9070 XT, 30.8 GB RAM):
+- **RAM:** private commit 31.3 GB, working set 20.7 GB.
+- **VRAM:** 11.3 GB in use of a 14.0 GB budget (80%). Of that, the PC's memory shared with the card was 7.5 GB, and the windows of title memory outside buffers were 5.4 GB.
+- **Window estimate:** the log estimated about 751 MB of those windows lie outside every ask on a 1 MiB grid.
+
+`VICTORY_WINDOW_KB` now defaults to 1024; set 4096 for the old grid. The overlap counters are in the memory line already: memory in more than one window is copied once for each. Not yet seen in game. Tails (`VICTORY_WINDOW_TAILS`) stay off.
+
+### Performance mode keeps the light; 1 MiB windows reverted (2026-12-11, 14:52)
+
+- **1 MiB windows:** the default was taken back. Run play-1797025503 had 5,809 MB of windows on 1 MiB, against 5,370 on 4 MiB in the run before (memory asked for in more windows), and 8.6 GB shared with the card against 7.5. `VICTORY_WINDOW_KB` still sets it.
+- **Performance mode:** it no longer lowers `globalIlluminationQuality`, `ambientLightingQuality` or `lightingQuality` (`VICTORY_PERF_KEEP_LIGHT`, on; 0 lowers them as before). At 0 the screen probes are coarser and the light shows in squares. Logs put Performance mode at about 2 fps, all of it together.
+- **VRAM and shared memory:** 11.3 GB of 14.0 is on the card and 8.6 GB is shared. Windows move to the card (`VICTORY_WINDOWS_BAR_MB=1024`, gpu_opt) only while a fifth of the budget is free, so at 80% there is no room to move more without pushing textures out.
+
+### Lighting in the launcher; launch wait and leak checked (2026-12-11, 15:05)
+
+- **Launcher lighting entries** (Extra → + Add Override, "Graphics & Lighting", each described starting with "Lighting:"): `VICTORY_PERF_KEEP_LIGHT`, `VICTORY_TITLE_QUALITY` (with Series X and level-2 examples; levels above 1 untested), `VICTORY_PROBE_RAYS`, `VICTORY_EDGE_PROBES`, `VICTORY_EDGE_FIX`, `VICTORY_RT_CLEAN`, `VICTORY_SPEC_CLEAN`, `VICTORY_PROBE_FLOOR`. Defaults are today's. Test: `the_lighting_switches_are_offered`.
+- **Launch wait:** the launcher's cache check with the owner's settings and env (`warm --check`) took about 1 s and reported shaders_fresh=1, used_missing=0, known_missing=0. With prepare off, Play starts the game at once: nothing is translated before launch. Start to world is about 44 s (logs), the title's own loading. So a PC speed preset was not added: on this PC there is no pre-launch translation to speed up.
+- **Leak check:** the two longest sessions (20 min each, play-1796722436 and play-1796976850) were flat after the first minutes:
+  - working set 16-20 GB;
+  - private 28.5-29.6 GB;
+  - VRAM 10.8-11.4 GB;
+  - shared 5.8-6.0 GB;
+  - windows 880-897 alive, 3.3-3.4 GB.
+  Nothing climbs. `VICTORY_VRAM_RESERVE` is a residency reservation (7.8 GB asked of a 15.4 GB budget), not memory made up front.

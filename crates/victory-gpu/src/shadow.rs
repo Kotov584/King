@@ -8623,8 +8623,13 @@ const WINDOW: u64 = 4 << 20;
 fn window() -> u64 {
     static GRID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *GRID.get_or_init(|| {
+        // King: a 1 MiB default was tried (run play-1797025503): the windows
+        // came to 5,809 MB against 5,370 on 4 MiB (the same memory in more
+        // windows), so 4 MiB stays the default.
         let kb = std::env::var("VICTORY_WINDOW_KB").ok().and_then(|v| v.trim().parse::<u64>().ok());
-        grid(kb)
+        let grid = grid(kb);
+        tracing::info!(kb = grid >> 10, "windows of title memory: grid (VICTORY_WINDOW_KB)");
+        grid
     })
 }
 

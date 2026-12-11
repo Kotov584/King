@@ -559,6 +559,45 @@ pub(crate) fn note_dropped_dispatch(pipeline: crate::object::This, groups: [u32;
     }
 }
 
+/// King: how many of the costliest dispatches an F10 shot keeps
+/// ([`note_hot_dispatch`]), one a pipeline.
+const HOT_KEPT: usize = 8;
+
+/// King: a dispatch of host pipeline `p` (title pipeline `pipeline`) run
+/// while the F10 shot's frame is built, kept like a dropped one if its
+/// shader was in the last GPU-timings top 25 (`VICTORY_GPU_TIMINGS`), with
+/// its shaders as the title gave them (`shader-<hash>.<stage>.cdxil`) and as
+/// translated (`.dxil`): what an offline replay of it needs. Its buffers are
+/// read at the present, after it ran.
+pub(crate) fn note_hot_dispatch(
+    p: &crate::pipeline::host::HostPipeline,
+    pipeline: crate::object::This,
+    groups: [u32; 3],
+    tables: Vec<(usize, u64)>,
+) {
+    if !shot(crate::queue::presented() + 1) || !crate::host::gpu_timings::on() {
+        return;
+    }
+    let hash = crate::pipeline::shader_hashes(pipeline);
+    if !hash.split('+').any(crate::host::gpu_timings::hot) {
+        return;
+    }
+    {
+        let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+        let hot = dropped.iter().filter(|d| !d.0.split('+').any(crate::pipeline::amd_hang_listed)).count();
+        if hot >= HOT_KEPT || dropped.iter().any(|d| d.0 == hash) {
+            return;
+        }
+        dropped.push((hash, groups, tables));
+    }
+    let Some(dir) = SHOT_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    for s in &p.stages {
+        let stem = format!("shader-{}.{}", s.shader.hash, s.shader.stage);
+        let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), s.shader.container_bytes());
+        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &s.translated().host.dxil);
+    }
+}
+
 /// Saves the dispatches [`note_dropped_dispatch`] kept, into `dir`: per
 /// dispatch a folder `dispatch-<hash>-<n>` with `info.txt` (its groups,
 /// tables, and each descriptor of them: `view <table slot> <byte offset>
@@ -569,6 +608,8 @@ fn save_dropped(dir: &std::path::Path) -> usize {
     use std::fmt::Write;
     use crate::descriptor::View;
     let dropped = std::mem::take(&mut *DROPPED.lock().unwrap_or_else(|e| e.into_inner()));
+    // King: at most 1 GiB of buffers in all (a hot dispatch can view large ones).
+    let mut total: u64 = 0;
     for (n, (hash, groups, tables)) in dropped.iter().enumerate() {
         let out = dir.join(format!("dispatch-{}-{n}", hash.replace('+', "_")));
         if std::fs::create_dir_all(&out).is_err() {
@@ -609,7 +650,8 @@ fn save_dropped(dir: &std::path::Path) -> usize {
                         // title memory's as well (`buf-`).
                         let card = format!("card-{address:x}.bin");
                         let name = format!("buf-{address:x}.bin");
-                        if saved.insert(address) {
+                        if total < (1 << 30) && saved.insert(address) {
+                            total += bytes.min(64 << 20);
                             let mut data = vec![0u8; bytes.min(64 << 20) as usize];
                             crate::host::read_there(address as *const u8, &mut data);
                             let _ = std::fs::write(out.join(&name), &data);

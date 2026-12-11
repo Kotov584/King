@@ -62,6 +62,65 @@ pub(super) const CATALOG: &[OverrideSpec] = &[
     },
     // --- Graphics & Lighting ---
     OverrideSpec {
+        key: "VICTORY_PERF_KEEP_LIGHT",
+        default: "1",
+        category: "Graphics & Lighting",
+        desc: "Lighting: Performance mode keeps global illumination, ambient and lighting quality at Series X level (1, the default); 0 lowers them too (fewer light probes: blocky light).",
+        hints: &["0", "1"],
+    },
+    OverrideSpec {
+        key: "VICTORY_TITLE_QUALITY",
+        default: "",
+        category: "Graphics & Lighting",
+        desc: "Lighting: the game's own quality levels, name=level, comma-separated (Series X is 1 for these; higher levels are untested and may cost frames or misbehave).",
+        hints: &[
+            "globalIlluminationQuality=1,ambientLightingQuality=1,lightingQuality=1",
+            "globalIlluminationQuality=2,ambientLightingQuality=2,lightingQuality=2",
+        ],
+    },
+    OverrideSpec {
+        key: "VICTORY_PROBE_RAYS",
+        default: "1",
+        category: "Graphics & Lighting",
+        desc: "Lighting: King's light probe fix on AMD (stands in for the game's probe ray shader that hangs AMD cards). 0 turns it off: much darker indirect light.",
+        hints: &["0", "1"],
+    },
+    OverrideSpec {
+        key: "VICTORY_EDGE_PROBES",
+        default: "1",
+        category: "Graphics & Lighting",
+        desc: "Lighting: extra light probes at depth edges (fewer light squares on silhouettes and next to bright signs). 0 turns them off.",
+        hints: &["0", "1"],
+    },
+    OverrideSpec {
+        key: "VICTORY_EDGE_FIX",
+        default: "1",
+        category: "Graphics & Lighting",
+        desc: "Lighting: near edges keep the light of their own surface instead of the background's bright steps. 0 turns it off.",
+        hints: &["0", "1"],
+    },
+    OverrideSpec {
+        key: "VICTORY_RT_CLEAN",
+        default: "1",
+        category: "Graphics & Lighting",
+        desc: "Lighting: colour clean-up of the ray-traced light (magenta or maroon foliage). 0 turns it off.",
+        hints: &["0", "1"],
+    },
+    OverrideSpec {
+        key: "VICTORY_SPEC_CLEAN",
+        default: "1",
+        category: "Graphics & Lighting",
+        desc: "Lighting: reflection clean-up: 0 off, 1 each pixel alone (the default), 2 also from its neighbours (smoother, a little costlier).",
+        hints: &["0", "1", "2"],
+    },
+    OverrideSpec {
+        key: "VICTORY_PROBE_FLOOR",
+        default: "",
+        category: "Graphics & Lighting",
+        desc: "Lighting: a floor of soft neutral bounce light on AMD (0 turns it off; a higher number is brighter).",
+        hints: &["0", "1"],
+    },
+    OverrideSpec {
         key: "VICTORY_AMBIENT",
         default: "0",
         category: "Graphics & Lighting",
@@ -532,6 +591,28 @@ mod tests {
         let found = filter_catalog("shadow", 0);
         assert!(found.iter().any(|s| s.key == "VICTORY_LOW_SHADOWS"));
         assert!(found.iter().any(|s| s.key == "VICTORY_SHADOW_CASCADES"));
+    }
+
+    #[test]
+    fn the_lighting_switches_are_offered() {
+        for key in [
+            "VICTORY_PERF_KEEP_LIGHT",
+            "VICTORY_TITLE_QUALITY",
+            "VICTORY_PROBE_RAYS",
+            "VICTORY_EDGE_PROBES",
+            "VICTORY_EDGE_FIX",
+            "VICTORY_RT_CLEAN",
+            "VICTORY_SPEC_CLEAN",
+            "VICTORY_PROBE_FLOOR",
+        ] {
+            let spec = lookup(key).unwrap_or_else(|| panic!("{key} in the catalog"));
+            assert_eq!(spec.category, "Graphics & Lighting", "{key}");
+        }
+        let lighting = filter_catalog("Lighting:", 2);
+        assert!(lighting.len() >= 8, "{}", lighting.len());
+        // Saved in launcher.txt's Extra line like any other.
+        let back = parse_extra(&format_extra(&[("VICTORY_EDGE_PROBES".into(), "0".into())]));
+        assert_eq!(back, vec![("VICTORY_EDGE_PROBES".to_owned(), "0".to_owned())]);
     }
 
     #[test]

@@ -4807,6 +4807,18 @@ impl State {
             once!("a dispatch with a graphics pipeline");
             return;
         }
+        // King: an F10 shot keeps the inputs of the costliest dispatches too
+        // (`crate::capture::note_hot_dispatch`).
+        #[cfg(windows)]
+        if crate::capture::shot(crate::queue::presented() + 1) {
+            let tables = (self.compute.iter().enumerate())
+                .filter_map(|(slot, root)| match root {
+                    Root::Table(a) => Some((slot, *a)),
+                    _ => None,
+                })
+                .collect();
+            crate::capture::note_hot_dispatch(p, self.pipeline as This, [x, y, z], tables);
+        }
         if !self.bind(list, p, true) {
             record_drop(DropReason::Bind);
             // A stage of the structure builder that cannot be bound is a
