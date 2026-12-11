@@ -65,6 +65,116 @@ uint encode(float3 d) {
     return qa | (qb << 13) | (quadrant << 26);
 }
 
+// The basis around `n` and one of `count` cosine-weighted spiral directions.
+uint spiral_ray(float3 n, uint slot, uint count, float turn, float shift) {
+    float sign_z = n.z >= 0.0 ? 1.0 : -1.0;
+    float k = -1.0 / (sign_z + n.z);
+    float m = n.x * n.y * k;
+    float3 t = float3(1.0 + sign_z * n.x * n.x * k, sign_z * m, -sign_z * n.x);
+    float3 bt = float3(m, sign_z + n.y * n.y * k, -n.y);
+    float u = (slot + shift) / (float)count;
+    float r = sqrt(u);
+    float phi = slot * 2.39996323 + turn;
+    float3 local = float3(r * cos(phi), r * sin(phi), sqrt(saturate(1.0 - u)));
+    return encode(normalize(local.x * t + local.y * bt + local.z * n));
+}
+
+float3 record_normal(uint word) {
+    float3 n = float3(word & 255u, (word >> 8) & 255u, (word >> 16) & 255u) * (2.0 / 255.0) - 1.0;
+    float len2 = dot(n, n);
+    return len2 > 1e-6 ? n * rsqrt(len2) : float3(0.0, 0.0, 1.0);
+}
+
+bool live_depth(float d) {
+    return d > 0.0 && d < 1e30;
+}
+
+// King: the edge probes (layers 1..3). The title places them where a probe's
+// cell holds a second surface; left empty, a probe's light covers its whole
+// cell and shows as a square (green next to lit signs, boxes on silhouettes).
+// Here a layer probe is a copy of a neighbouring cell's probe whose depth
+// differs strongly from this cell's (the other side of the edge), so pixels
+// of that surface find a probe of their own. Rays (64 at most, as the tracer
+// reads) cosine-weighted around that probe's normal. The title writes
+// neither the probe's entry nor the tile count for these: nor does this.
+// Bounded: 8 neighbours, 3 layers, 2 slots of 32 lanes each.
+void edge_probes(uint g, uint lane, uint3 own, uint layers, uint stride, uint width,
+                 RWByteAddressBuffer records, RWBuffer<float4> rays) {
+    if (layers < 2 || width == 0 || g >= stride) {
+        return;
+    }
+    uint wanted = min(layers - 1u, 3u);
+    float d0 = asfloat(own.y);
+    bool own_live = live_depth(d0);
+    int gx = (int)(g % width);
+    int gy = (int)(g / width);
+    int rows = (int)(stride / width);
+    // The strongest differences, best first.
+    uint pick[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    float score[3] = { 0.0, 0.0, 0.0 };
+    for (uint i = 0; i < 8; i++) {
+        int2 o = int2((int)(i % 3u) - 1, (int)(i / 3u) - 1);
+        if (i >= 4) {
+            o = int2((int)((i + 1u) % 3u) - 1, (int)((i + 1u) / 3u) - 1);
+        }
+        int nx = gx + o.x;
+        int ny = gy + o.y;
+        if (nx < 0 || ny < 0 || nx >= (int)width || ny >= rows) {
+            continue;
+        }
+        uint n = (uint)ny * width + (uint)nx;
+        float dn = asfloat(records.Load(n * 12 + 4));
+        if (!live_depth(dn)) {
+            continue;
+        }
+        float s = own_live ? abs(dn - d0) / max(min(dn, d0), 1e-3) : 4.0;
+        if (s < 0.25) {
+            continue;
+        }
+        // Insert, keeping the three best.
+        for (uint j = 0; j < 3; j++) {
+            if (s > score[j]) {
+                for (uint q = 2; q > j; q--) {
+                    score[q] = score[q - 1];
+                    pick[q] = pick[q - 1];
+                }
+                score[j] = s;
+                pick[j] = n;
+                break;
+            }
+        }
+    }
+    for (uint layer = 1; layer <= 3; layer++) {
+        if (layer > wanted) {
+            break;
+        }
+        uint p = layer * stride + g;
+        uint from = pick[layer - 1];
+        if (from == 0xFFFFFFFFu) {
+            for (uint j = 0; j < 4; j++) {
+                rays[(p << 7) + lane + 32 * j] = asfloat(FILLER).xxxx;
+            }
+            if (lane == 0) {
+                records.Store(p * 12 + 4, asuint(-1.0));
+            }
+            continue;
+        }
+        uint3 copy = records.Load3(from * 12);
+        float3 n = record_normal(copy.z);
+        uint seed = hash(p * 0x9E3779B9u ^ copy.x);
+        float turn = (seed & 0xFFFFu) * (2.0 * PI / 65536.0);
+        float shift = ((seed >> 16) & 0xFFFFu) * (1.0 / 65536.0);
+        for (uint j = 0; j < 4; j++) {
+            uint slot = lane + 32 * j;
+            uint word = slot < 64 ? spiral_ray(n, slot, 64, turn, shift) : FILLER;
+            rays[(p << 7) + slot] = asfloat(word).xxxx;
+        }
+        if (lane == 0) {
+            records.Store3(p * 12, uint3(copy.x | 0x80000000u, copy.y, copy.z));
+        }
+    }
+}
+
 [numthreads(32, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     uint g = group.x;
@@ -95,6 +205,12 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
             distances[at + 96] = most.xxxx;
         }
     }
+#if EDGE_PROBES
+    {
+        uint2 step = layout.Load2(1796);
+        edge_probes(g, lane, record, layers, step.x * step.y, frame.Load(64), records, rays);
+    }
+#endif
     if (asfloat(record.y) < 0.0 || !(asfloat(record.y) == asfloat(record.y))) {
         return;
     }

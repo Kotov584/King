@@ -201,10 +201,10 @@ impl Shader {
                         match crate::shader_replace::apply_built_in(
                             "probe_rays.dxil",
                             victory_shader::ShaderKind::Compute,
-                            probe_rays::DXIL,
+                            probe_rays::dxil(),
                             &mut t.host,
                         ) {
-                            Ok(()) => tracing::info!(hash = %self.hash, bytes = probe_rays::DXIL.len(), "screen-probe ray generator runs as King's stand-in (VICTORY_PROBE_RAYS=0 leaves it out)"),
+                            Ok(()) => tracing::info!(hash = %self.hash, bytes = probe_rays::dxil().len(), "screen-probe ray generator runs as King's stand-in (VICTORY_PROBE_RAYS=0 leaves it out)"),
                             Err(why) => {
                                 // Never the translation in its place: no code, no pipeline.
                                 tracing::warn!(hash = %self.hash, "screen-probe ray stand-in refused, the shader stays out: {why}");
@@ -591,6 +591,8 @@ pub(crate) fn bound(this: This) {
     if this.is_null() {
         return;
     }
+    #[cfg(windows)]
+    crate::capture::note_program(this);
     let p = pipeline(this);
     // Looked at first: every SetPipelineState of all the list threads comes
     // here, and a swap would write the pipeline's line each time.

@@ -690,6 +690,18 @@ fn note_pass(line: String) {
     }
 }
 
+/// King: notes the program a list of the shot's frame sets
+/// (`use <hash>[+<hash>]`), so the reads and writes after it can be put to
+/// a shader (green blocks in the scene colour could not be, 2026-12-11).
+/// Lists are built on several threads: a line follows the last `use` of
+/// its own list only most of the time.
+pub(crate) fn note_program(pipeline: crate::object::This) {
+    if pipeline.is_null() || !shot(crate::queue::presented() + 1) {
+        return;
+    }
+    note_pass(format!("use {}", crate::pipeline::shader_hashes(pipeline)));
+}
+
 /// Notes a texture a shader of the shot's frame reads.
 pub(crate) fn note_read(resource: crate::object::This) {
     if resource.is_null() || !shot(crate::queue::presented() + 1) {

@@ -14,8 +14,25 @@
 
 use std::sync::OnceLock;
 
-/// The compiled stand-in.
-pub(crate) const DXIL: &[u8] = include_bytes!("probe_rays.dxil");
+/// The compiled stand-in without edge probes (`-D EDGE_PROBES=0`).
+const PLAIN: &[u8] = include_bytes!("probe_rays.dxil");
+/// With the edge probes (`-D EDGE_PROBES=1`): layers 1..3 get a copy of the
+/// neighbouring cell's probe across a depth edge, so one probe's light does
+/// not fill its whole cell (green squares by lit signs, boxes on
+/// silhouettes, 2026-12-11).
+const EDGES: &[u8] = include_bytes!("probe_rays_edges.dxil");
+
+/// The compiled stand-in in use: with the edge probes unless
+/// `VICTORY_EDGE_PROBES=0`.
+pub(crate) fn dxil() -> &'static [u8] {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = wanted_from(std::env::var("VICTORY_EDGE_PROBES").ok().as_deref());
+        tracing::info!(on, "screen-probe stand-in places edge probes (VICTORY_EDGE_PROBES; 0: off)");
+        on
+    });
+    if on { EDGES } else { PLAIN }
+}
 
 /// Whether the stand-in is wanted (`VICTORY_PROBE_RAYS`, on unless `0`).
 pub(crate) fn wanted() -> bool {
@@ -34,7 +51,7 @@ fn wanted_from(value: Option<&str>) -> bool {
 /// The digest the pipeline library's key takes for the stand-in.
 pub(crate) fn digest() -> &'static [u8; 32] {
     static DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
-    DIGEST.get_or_init(|| *blake3::hash(DXIL).as_bytes())
+    DIGEST.get_or_init(|| *blake3::hash(dxil()).as_bytes())
 }
 
 #[cfg(test)]
@@ -122,8 +139,10 @@ mod tests {
             root_indexed_views: Vec::new(),
             ray_queries: RayQueries::default(),
         };
-        crate::shader_replace::apply_built_in("probe_rays.dxil", ShaderKind::Compute, DXIL, &mut host)
+        crate::shader_replace::apply_built_in("probe_rays.dxil", ShaderKind::Compute, PLAIN, &mut host)
             .expect("only the user data it reads its tables from");
+        crate::shader_replace::apply_built_in("probe_rays_edges.dxil", ShaderKind::Compute, EDGES, &mut host)
+            .expect("the edge form reads the same tables");
         assert_eq!(&host.dxil[..4], b"DXBC");
     }
 

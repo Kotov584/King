@@ -622,3 +622,20 @@ So they are added at the lighting composite from another layer; the uncleaned ro
 - **0:** off.
 
 Tested: the level parsing; the passes compile. Not seen in game.
+
+### Edge probes in the stand-in (2026-12-11, 04:49)
+
+Green squares traced with the new per-pass shader names (`shot-1796989170-f28976`): `52e4d3db5aca7758` writes the 160×90 probe light grid, and `3932709b61f074d0` spreads it into the scene colour. A probe next to a lit green sign colours its whole cell.
+
+In 39f0's own disassembly, layers 1..L-1 are probes `i*W*H + g`, one candidate per layer:
+- an R2 jitter in the cell, checked against the G-buffer;
+- the record stored like layer 0, with depth -1.0 when there is none;
+- rays at `(p<<7)+lane`, filler when there are none;
+- not added to `probes[g]` or the tile counters (only layer 0's rays are).
+
+Our stand-in left these empty. `probe_rays_edges.dxil` (`-D EDGE_PROBES=1`, `VICTORY_EDGE_PROBES`, on unless 0) fills them:
+- each layer probe is a copy of a neighbouring cell's probe across a depth edge (relative difference ≥ 0.25, best first; any live neighbour when the cell itself is sky);
+- 64 cosine rays around that probe's normal;
+- otherwise depth -1 and filler.
+
+Bounded: 8 neighbours, 3 layers. Card replay of the boat capture: 0.5 ms for 3600 groups, no reset. Records written went from 1418 to 7625 dwords. The harness's ray view covers layer 0 only, so layer rays aren't visible there. Not seen in game; the extra probes may cost tracer time.
