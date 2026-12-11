@@ -195,7 +195,23 @@ impl Shader {
                     // An `AMD_HANG` shader in its budgeted form is not replaced: a
                     // file for it (one was the plain translation, 109,456 bytes)
                     // would bring back what the form is for.
-                    if make::amd_hang_budget_for(&self.hash).is_some() {
+                    if make::probe_rays_stand_in_for(&self.hash) {
+                        // King: the screen-probe ray stand-in in place of the
+                        // left-out generator (`probe_rays`).
+                        match crate::shader_replace::apply_built_in(
+                            "probe_rays.dxil",
+                            victory_shader::ShaderKind::Compute,
+                            probe_rays::DXIL,
+                            &mut t.host,
+                        ) {
+                            Ok(()) => tracing::info!(hash = %self.hash, bytes = probe_rays::DXIL.len(), "screen-probe ray generator runs as King's stand-in (VICTORY_PROBE_RAYS=0 leaves it out)"),
+                            Err(why) => {
+                                // Never the translation in its place: no code, no pipeline.
+                                tracing::warn!(hash = %self.hash, "screen-probe ray stand-in refused, the shader stays out: {why}");
+                                t.host.dxil.clear();
+                            }
+                        }
+                    } else if make::amd_hang_budget_for(&self.hash).is_some() {
                         if crate::shader_replace::key_digest(&self.hash, self.stage).is_some() {
                             tracing::info!(hash = %self.hash, "a replacement file for this shader is not used: it runs in its loop-budgeted form (VICTORY_AMD_HANG_FORM=1; unset leaves it out)");
                         }
@@ -964,8 +980,10 @@ pub mod known;
 mod library;
 #[cfg(windows)]
 mod make;
+#[cfg(windows)]
+mod probe_rays;
 pub(crate) use make::amd_hang_budget_for;
-pub(crate) use make::amd_hang_listed;
+pub(crate) use make::{amd_hang_left_out_here, amd_hang_listed};
 #[cfg(all(test, windows))]
 mod compile_probe;
 #[cfg(windows)]

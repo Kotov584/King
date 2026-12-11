@@ -1840,6 +1840,16 @@ void clear_air_ext(uint3 at : SV_DispatchThreadID) {
 // 3x3 neighbours (never rewritten here, so no thread reads another's write),
 // or a neutral of their own energy when none is clean.
 RWTexture2D<uint> rt_light : register(u0);
+// King: the neutral probe light. With the title's probe ray generator left
+// out on AMD (39f0e9aeb156a61c), the screen probes trace no rays of their
+// own and objects such as boats and people get no bounce light. `constant`
+// (VICTORY_PROBE_FLOOR) is a floor of neutral, faintly sky-tinted light, in
+// the units of `secondary_shade`'s neutral fill; 0 leaves the light as it is.
+float3 probe_floor(float3 c) {
+    if (!(constant > 0.0)) return c;
+    float3 f = constant * float3(0.14, 0.15, 0.17);
+    return ok3(c) ? max(c, f) : f;
+}
 [RootSignature(RS_EXT)]
 [numthreads(8, 8, 1)]
 void clean_rt(uint3 at : SV_DispatchThreadID) {
@@ -1851,11 +1861,14 @@ void clean_rt(uint3 at : SV_DispatchThreadID) {
         // under red and blue, too dim for `garbage_refl`). Light bounced
         // off plants and ground is never that; red neon is lost with it.
         float rb = max(c.r, c.b);
+        float3 out_c = c;
         if (ok3(c) && rb > 1e-5 && c.g < 0.5 * rb) {
             float t = saturate((0.5 * rb - c.g) / (0.4 * rb));
             float m = min(1.6 * dot(max(c, 0.0), LUMA), rb);
-            rt_light[p] = pack(lerp(c, m * float3(0.9, 1.0, 0.8), t));
+            out_c = lerp(c, m * float3(1.0, 1.0, 1.0), t);
         }
+        out_c = probe_floor(out_c);
+        if (any(out_c != c)) rt_light[p] = pack(out_c);
         return;
     }
     float3 sum = 0.0;
@@ -1868,10 +1881,11 @@ void clean_rt(uint3 at : SV_DispatchThreadID) {
         }
     }
     // A whole tree is often magenta: keep about its brightness, as a
-    // slightly green neutral (what foliage bounces), not its hue.
-    float3 own = ok3(c) ? 0.3 * (max(c.r, 0.0) + max(c.b, 0.0)) * float3(0.9, 1.0, 0.8) : 0.0;
+    // grey (2026-12-11: the slightly green neutral this was tinted grass
+    // green once it ran in gameplay), not its hue.
+    float3 own = ok3(c) ? 0.3 * (max(c.r, 0.0) + max(c.b, 0.0)) * float3(1.0, 1.0, 1.0) : 0.0;
     float3 fixed_c = n > 0.0 ? sum / n : own;
-    rt_light[p] = pack(fixed_c);
+    rt_light[p] = pack(probe_floor(fixed_c));
 }
 #endif
 

@@ -5213,7 +5213,24 @@ impl State {
             seen.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && seen.Width > 0 && seen.Height > 0
         } else {
             (seen.Width, seen.Height) == (of.Width, of.Height)
+                // King: with the no-RT stand-in off only `clean_rt` and the
+                // neutral probe light run here, per texel of the light
+                // alone: its size need not be the depth's (the checkerboard
+                // resolve's is not, and gameplay was never reached:
+                // 2026-12-11, it lit cutscenes only).
+                || (matches!(role, Role::Resolve { .. }) && !crate::ambient::on() && of.Width > 0 && of.Height > 0)
         };
+        if matches!(role, Role::Resolve { .. }) {
+            // King: each kind of resolve the light floor meets, said once
+            // (which ones it reaches: cutscenes and gameplay).
+            static SEEN: std::sync::Mutex<Vec<(bool, u64, u32, u64, u32, i32)>> = std::sync::Mutex::new(Vec::new());
+            let key = (matches!(role, Role::Resolve { cb: true }), of.Width, of.Height, seen.Width, seen.Height, of.Format.0);
+            let mut seen_kinds = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if seen_kinds.len() < 16 && !seen_kinds.contains(&key) {
+                seen_kinds.push(key);
+                tracing::info!(cb = key.0, light = ?[key.1, u64::from(key.2)], depth = ?[key.3, u64::from(key.4)], format = key.5, reached = of.Format.0 == format && size_ok, "GI resolve met by the light clean-up and the neutral probe light");
+            }
+        }
         if of.Format.0 != format || !size_ok || volume != matches!(role, Role::Air | Role::Alpha) {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
             return false;

@@ -440,3 +440,125 @@ Binoculars, `shot-1796974748-f17908`:
 The owner answered "Yes, try it in game" to trying the budgeted form at loop limit 64. `VICTORY_AMD_HANG_FORM` is now on unless it is `0`, and `VICTORY_AMD_HANG_BUDGET` defaults to 64. The build is swapped in as 59E5E888…; the build before it is `king-backup-20261211-0047.exe`.
 
 An F10 shot now also writes `passes.txt`: in order, the textures shaders read (`read <title texture> <w>x<h> f<format>`) and the targets they write (`write <title texture>`). The addresses are the ones in the saved targets' file names. This is for the rainbow binocular view: it shows what the pass that writes 364 reads.
+
+### 39f0e9aeb156a61c dropped for good (2026-12-11, 01:00)
+
+At budget 64 the card was removed too, the same way as at 4,096. The log is `play-1796975598`:
+- 00:58:41.5: pipeline made after 283.8 s.
+- 00:58:44.1: device removed (ERROR, no breadcrumbs), 2.6 s after it was made.
+
+So loop budgets don't help. The driver makes this shader wrong, or it needs inputs King doesn't give it. The owner asked to drop it. `VICTORY_AMD_HANG_FORM` is back to off unless it is `1`, and it should not be turned on again. `passes.txt` in F10 shots stays.
+
+What the dropped shader writes, from the descriptors in `shot-1796974541-f8567\dispatch-39f0e9aeb156a61c-0\info.txt`:
+- cb1+384: R32_UINT, 1,843,200 elements. That is 2560×1440÷2, one value for each pair of pixels at the output size.
+- cb1+416: R16_UNORM, 1,843,200 elements, the same layout.
+- cb1+352: R16_UNORM, 14,400 elements (4 for each group).
+- cb1+448: R32_UINT, 15 counters.
+
+The shader also reads cb1+384 back through table 0 (+224, +4320), which looks like a temporal history. Its output is half-resolution per-pixel lighting (packed colour plus an amount), not a probe grid. A constant stand-in would light every pixel the same, rooms and shadows too. A stand-in that looks right would need the pass that combines it: which one it is, and how it unpacks the R32_UINT.
+
+### What 39f0 is, from its translation (`shader-dump\39f0.host.ll`), and why no sky stand-in was shipped (2026-12-11, 01:30)
+
+39f0 is the ray generator of the title's GI radiance cache, not a lighting pass. For each probe (group), its 32 lanes write ray records into cb1+384 (R32_UINT, index `(slot<<7) + lane + 32k`).
+
+The packing (lines 1365–1391, 17980–17998, 18740–18767):
+- 13-bit x and y: an octahedral direction, `4095.5*(oct+1)`.
+- bits 26–28: the octahedral fold (0–3), plus 4 when its sign term is above 0.
+- bit 31: a flag.
+- For probes it skips (record word1 negative), the slots are filled with 0x81FFEFFF (line 18112) and cb1+416 (R16_UNORM) with 0xFFFF (lines 226–229).
+
+It also writes cb1+352 (one value per probe) and atomically adds to cb1+448, 15 counters. Those 15 dwords look like the counts or indirect arguments the next passes run by.
+
+Its main path never writes cb1+416, so a later pass does: the tracer, which writes hit distances. Its consumers are the title's own tracer and integrator. They take its rays and its counters.
+
+So a "sky colour × facing up" fill has no target to go into. A stand-in means writing a replacement ray generator: directions around each probe's normal, the flags, cb1+352, and the cb1+448 counters exactly as the tracer expects them. The counters' meaning can't be read from the shader alone. Nothing is shipped for it. The build stays C654C69F… (39f0 left out).
+
+AMD removals in all the logs: 8 runs.
+- 6 came after 39f0 was made: 18:10 Dec 8, 17:03 Dec 8, 00:58 Dec 11, and the owner's three retries at 01:03, 01:04 and 01:05 Dec 11.
+- 2 had 39f0 left out: `play-1796713280` (00:04 Dec 8) and `play-1796771003` (16:09 Dec 8). Both are 0x887A0006 with no breadcrumbs, 3–6 min into play, and no run since then (Dec 9–11) shows one. Their cause isn't known. mesh 06a8af4c912176a2 is not named in either.
+
+### Toward a replacement ray generator for 39f0 (2026-12-11, offline)
+
+Ray count per probe:
+- `%1126 = WaveReadLaneFirst(fptoui(saturate(a+b) * (88 or 96)))`: 0–96 rays.
+- 96 unless bit 0 of `%164` is set; then 88.
+- `a` and `b` come from the history textures.
+
+Per probe:
+- cb1+352[g] = `tile<<8 | rays`.
+- cb1+448[tile] gets `rays` added atomically.
+- tile = `y*W + x`, a jittered cell in a W×H grid. W and H are read from constants at byte 144 (`%39`); W×H = 15.
+
+Per ray: cb1+384[`g*128 + lane + 32k`] (R32_UINT), packed as:
+- bits 0–12: `fptoui(4095.5*(v+1))`;
+- bits 13–25: `fptoui(4095.5*(u+1))`;
+- bits 26–27: the quadrant of (u,v) (1, 2 or 3; else 0);
+- bit 28: |u|+|v| > 1;
+- bit 31: set on rays whose `%12198` is 0.
+
+Unused slots hold 0x81FFEFFF. A skipped probe sets cb1+416 to 0xFFFF for 4×32 entries.
+
+The shader pack holds 2,792 translated compute shaders. I dumped them all with dxc to text in the scratchpad; 64 use ray queries. `0862cf39720de844` (and an identical `557a957626c157eb`) is a ray-query shader that unpacks `>>26` and `&8191` and reads the same table offsets 320 and 384. It is the likely tracer, but not proven.
+
+Still unknown before anything can ship:
+- which way the tracer reads the direction (the axis the hemisphere bit is about, and whether it is the probe's normal or the world);
+- what bit 31 means;
+- whether the tracer's ray count comes from cb1+448 via a prefix sum, or from cb1+352.
+
+A generator that gets any of these wrong feeds the tracer rays it reads wrong. Nothing is built or shipped.
+
+Binoculars: no saved binocular shot has `passes.txt` (the 0047 build's runs made none), so its last pass's inputs can't be named from what's on disk.
+
+### Neutral probe light (2026-12-11, 01:40)
+
+The owner asked for a "neutral probe light" in place of the dropped ray generator. It is built without rays: `clean_rt`, which already runs after the title's GI temporal resolve with hardware RT on, now ends with `probe_floor`, `max(light, level × (0.14, 0.15, 0.17))`. That is a neutral, faintly sky-tinted least amount of diffuse bounce light, in the units of `secondary_shade`'s neutral fill (0.16, 0.15, 0.14). It is straight-line per-pixel code with no loops but the existing fixed 3×3, so it cannot hang.
+
+- `VICTORY_PROBE_FLOOR`: unset or `on` means 1; `0` or `off` turns it off; a number scales it (at most 8).
+- It acts only while 39f0 is left out on the host (`pipeline::amd_hang_left_out_here`), and only with hardware RT on (`clean_rt`). The log says `neutral probe light … level=…`.
+- Tests: `ambient` group (10), including `the_passes_compile`, which compiles every pass, and the new `the_neutral_probe_light_is_on_unless_turned_off`.
+
+Its strength is not calibrated in game. 1 is the same scale as King's existing neutral fill. It also lifts rooms and deep shadows to that floor.
+
+The ray-generator replacement stays not built; see the section above for why.
+
+Follow-up (01:45): in the owner's first run with it (`play-1796978333`), `clean_rt` ran on the 2560×1440 resolved diffuse light with `level=1.0` (01:39:33) and RT stayed on. The boat was still too dark, and some green showed. The floor takes each channel's max with a bluish grey, so it can only make colours less saturated, never greener. The green has another cause: candidates are the foliage fix's (0.9, 1.0, 0.8) tint, which predates this, and the AMD pixel heap-index first-lane rule (`heap_first_lane=true`). The default is now 4 (`PROBE_FLOOR_DEFAULT`); the build is 2CD30C6E….
+
+Follow-up (01:55): the owner saw 4 change cutscenes only, and green on grass.
+- The default is back to 1. Until this build swaps in, the strength-1 build `A8F842FE…` is back in the game folder; the 4× build's backup is `king-backup-20261211-0151.exe`.
+- Likely why gameplay was missed: King's Resolve hook required the light texture to be the size of the depth texture, and the checkerboard resolve (`Role::Resolve { cb: true }`) is not. With the no-RT stand-in off, only `clean_rt` and the floor run there, per texel of the light alone. That check now lets any size through (`draw.rs`). Each kind of resolve met is logged once ("GI resolve met by the light clean-up and the neutral probe light", with cb, sizes, format and whether it was reached), so the next run's log tells.
+- Green: `clean_rt`'s foliage repair painted repaired pixels (0.9, 1.0, 0.8), a slightly green grey. It is a true grey now. The AMD pixel heap-index first-lane rule (`heap_first_lane`) is unchanged.
+
+### The skipped shader's outputs as the card holds them (2026-12-11, 02:30)
+
+These are the card's copies in both F10 shots taken with 39f0 skipped:
+- cb1+448, the 15 tile counters: all 0.
+- cb1+352, per probe: all 0.
+- cb1+384, the ray slots: 342,000 of 1.84 M dwords nonzero; no 0x81FFEFFF filler.
+- cb1+416: 61,200 nonzero.
+
+So something clears the counters every frame already. With them at 0, whatever runs by them traces no rays. Clearing them again, as proposed, changes nothing. The ray slots hold another pass's data, not 39f0's filler. Overwriting them with the filler could break that pass, so it isn't done.
+
+The neutral probe light reached gameplay (`play-1796980820`: one kind of resolve, cb=false, 2560×1440 light and depth, R32_UINT, reached) and made no visible difference to the boat. The owner sees blocks and boxes in lighting and reflections. That fits screen probes that get no rays: each covers a square of the screen and keeps stale or empty light.
+
+### A stand-in for the screen-probe ray generator (2026-12-11, 03:00)
+
+The tracer `0862cf39720de844` reads each probe's ray words (`g*128 + lane`) and decodes bits 0–12 and 13–25 with Clarberg's equal-area octahedral map, straight to a world-space direction. Its only skip test is word > 0x3FFFFFFF, so 0x81FFEFFF is skipped. With 39f0 left out, those words are whatever the buffer held, and the probes trace junk or one fixed direction. That fits the blocks the owner sees.
+
+`pipeline/probe_rays.hlsl` (compiled with the SDK's dxc into `probe_rays.dxil`, 4 KB, embedded) goes in place of 39f0's code when it would be left out. The translation still gives the interface, checked as a replacement file would be (`shader_replace::apply_built_in`). If the check fails, the shader gets no code and stays out, never the translation. It writes what 39f0 writes, through the same heap offsets and view types:
+- cb1+416: 0xFFFF in every slot of each layer.
+- Probes with a negative depth end there.
+- cb1+384: 88 or 96 rays per probe, cosine-weighted around the record's normal, stratified on a spiral with a per-probe turn; the rest are filler.
+- cb1+320: word 0 with bit 31, as 39f0's usual path.
+- cb1+352: `tile << 8 | rays`, plus an atomic add into the tile counters at cb1+448.
+
+No loop runs longer than 16. Unlike 39f0, it doesn't take direction importance from the history; that costs noise, not hangs. `VICTORY_PROBE_RAYS=0` turns it off. With it on, the neutral probe light is off (`amd_hang_left_out_here` is false).
+
+Tests:
+- The tracer's decode, mirrored in Rust, reads back 4,000 directions within 0.5°, and skips the filler.
+- The program fits the translation's interface.
+
+Card replay (king.exe closed) of `shot-1796974541-f8567`: made in 0.0 s; 1 to 3,600 groups in 0.5 ms each, no reset. It wrote:
+- all 1,418 live records;
+- 181,504 ray slots (1,418 × 128);
+- every distance slot;
+- 11 tile counters.

@@ -319,6 +319,15 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     Some(&file.path)
 }
 
+/// King: puts one of King's own compiled programs (`bytes`, named `name`) in
+/// place of a translation, with the same checks a replacement file gets
+/// (its stage, no root signature of its own, only bindings `host` declares).
+pub(crate) fn apply_built_in(name: &str, kind: ShaderKind, bytes: &[u8], host: &mut HostShader) -> Result<(), String> {
+    let stage = STAGES.iter().find(|s| s.1 == kind).map_or("compute", |s| s.0);
+    let file = parse_container(PathBuf::from(name), stage, kind, bytes.to_vec())?;
+    apply_file(&file, host)
+}
+
 fn apply_file(file: &ReplaceFile, host: &mut HostShader) -> Result<(), String> {
     let undeclared = file.bindings.iter().find_map(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;

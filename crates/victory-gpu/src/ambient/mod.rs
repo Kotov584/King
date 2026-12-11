@@ -366,6 +366,33 @@ pub(crate) fn rt_clean_on() -> bool {
     *ON.get_or_init(|| rt_clean_asked(std::env::var("VICTORY_RT_CLEAN").ok().as_deref())) && crate::hwrt::active()
 }
 
+/// King: the neutral probe light (`probe_floor` in `hlsl_ext`'s `clean_rt`):
+/// the least diffuse light a pixel gets, as a share of the neutral fill,
+/// while the title's probe ray generator is left out on this host. On at 1
+/// by default; `VICTORY_PROBE_FLOOR=0` (or `off`) turns it off, another
+/// number makes it stronger or weaker (at most 8).
+pub(crate) fn probe_floor() -> f32 {
+    static LEVEL: OnceLock<f32> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = probe_floor_asked(std::env::var("VICTORY_PROBE_FLOOR").ok().as_deref());
+        let out = if crate::pipeline::amd_hang_left_out_here() { level } else { 0.0 };
+        tracing::info!(level = out, "neutral probe light (VICTORY_PROBE_FLOOR; 0: off; only while the probe ray shader is left out)");
+        out
+    })
+}
+
+/// The neutral probe light's default strength: 1 (the indoor fill's scale)
+/// left the boat as dark as before in the owner's first run, and 4 changed only cutscenes (2026-12-11): back to 1.
+const PROBE_FLOOR_DEFAULT: f32 = 1.0;
+
+fn probe_floor_asked(v: Option<&str>) -> f32 {
+    match v.map(str::trim) {
+        None | Some("") | Some("on") => PROBE_FLOOR_DEFAULT,
+        Some(v) if v.eq_ignore_ascii_case("off") => 0.0,
+        Some(v) => v.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0).map_or(PROBE_FLOOR_DEFAULT, |v| v.min(8.0)),
+    }
+}
+
 /// `VICTORY_RT_CLEAN`: `0` or `off` leaves the title's light as it is;
 /// unset or anything else cleans it.
 fn rt_clean_asked(v: Option<&str>) -> bool {
@@ -1040,6 +1067,7 @@ fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
     list.keep(&pass.extra);
     let l = &list.list;
     let mut words = [0u32; 16];
+    words[1] = probe_floor().to_bits();
     words[6] = views.size[0];
     words[7] = views.size[1];
     // SAFETY: an open list with the title's view heap set; the buffers bound
@@ -1648,6 +1676,20 @@ static DEPTH_CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_neutral_probe_light_is_on_unless_turned_off() {
+        assert_eq!(probe_floor_asked(None), PROBE_FLOOR_DEFAULT);
+        assert_eq!(probe_floor_asked(Some("")), PROBE_FLOOR_DEFAULT);
+        assert_eq!(probe_floor_asked(Some("on")), PROBE_FLOOR_DEFAULT);
+        assert_eq!(probe_floor_asked(Some("0")), 0.0);
+        assert_eq!(probe_floor_asked(Some("off")), 0.0);
+        assert_eq!(probe_floor_asked(Some("OFF")), 0.0);
+        assert_eq!(probe_floor_asked(Some("2.5")), 2.5);
+        assert_eq!(probe_floor_asked(Some("100")), 8.0);
+        assert_eq!(probe_floor_asked(Some("-1")), PROBE_FLOOR_DEFAULT);
+        assert_eq!(probe_floor_asked(Some("nan")), PROBE_FLOOR_DEFAULT);
+    }
 
     #[test]
     fn settings() {

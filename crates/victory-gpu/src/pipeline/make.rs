@@ -87,6 +87,10 @@ impl Pending {
             if let Some(mask) = s.mask {
                 key.update(b"masked");
                 key.update(&mask.position_row.map_or(u64::MAX, u64::from).to_le_bytes());
+            } else if probe_rays_stand_in_for(&s.hash) {
+                // King's stand-in ([`super::probe_rays`]) in place of its code.
+                key.update(b"probe rays stand-in");
+                key.update(super::probe_rays::digest());
             } else if let Some(budget) = amd_hang_budget_for(&s.hash) {
                 // The budgeted form ([`amd_hang_form`]): no replacement file serves it.
                 key.update(b"loop budget");
@@ -820,7 +824,7 @@ fn amd_hang_forced() -> bool {
     *FORCE_ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_SHADERS").is_some_and(|v| v == "1"))
 }
 
-/// King: on by default since 2026-12-11 (budget 64; the owner chose to try it in game after a replay of the real frame ran in 0.5 ms); `VICTORY_AMD_HANG_FORM=0` leaves them out again. With the form on the [`AMD_HANG`] shaders run in a
+/// King: left out for good on AMD (2026-12-11: at budget 64 the card was removed 2.6 s after the pipeline was made, as at 4,096, so no budget helps; the owner asked to drop it). `VICTORY_AMD_HANG_FORM=1` still runs the [`AMD_HANG`] shaders in a
 /// budgeted translation (`victory_shader::emit::with_loop_budget`) instead
 /// of being left out. Off by default again: with the default budget of
 /// 4,096 the card hung 2.6 s after the pipeline was made, at its first
@@ -843,7 +847,7 @@ fn amd_hang_forced() -> bool {
 /// from then on (made again: 0.0 s).
 fn amd_hang_form() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMD_HANG_FORM").is_some_and(|v| v == "1"))
 }
 
 /// The iterations of all its loops together a lane of an [`AMD_HANG`] shader
@@ -880,9 +884,27 @@ fn amd_hang_left_out_when(hash: &str, nvidia: bool, forced: bool, form: bool) ->
     !nvidia && !forced && !form && AMD_HANG.contains(&hash)
 }
 
+/// King: whether this host leaves the [`AMD_HANG`] shaders out (AMD, form
+/// off, not forced): the screen probes then trace no rays of their own.
+pub(crate) fn amd_hang_left_out_here() -> bool {
+    amd_hang_left_out_when(AMD_HANG[0], victory_shader::emit::nvidia_mode(), amd_hang_forced(), amd_hang_form())
+        && !super::probe_rays::wanted()
+}
+
+/// King: whether shader `hash` runs as King's stand-in ([`super::probe_rays`]):
+/// the screen-probe ray generator where it would be left out, unless
+/// `VICTORY_PROBE_RAYS=0`.
+pub(crate) fn probe_rays_stand_in_for(hash: &str) -> bool {
+    hash == AMD_HANG[0]
+        && amd_hang_left_out_when(hash, victory_shader::emit::nvidia_mode(), amd_hang_forced(), amd_hang_form())
+        && super::probe_rays::wanted()
+}
+
 fn amd_hang_left_out(shaders: &[Arc<Shader>]) -> bool {
     let (nvidia, forced, form) = (victory_shader::emit::nvidia_mode(), amd_hang_forced(), amd_hang_form());
-    shaders.iter().any(|s| amd_hang_left_out_when(s.hash.as_str(), nvidia, forced, form))
+    shaders
+        .iter()
+        .any(|s| amd_hang_left_out_when(s.hash.as_str(), nvidia, forced, form) && !probe_rays_stand_in_for(&s.hash))
 }
 
 /// King: a copy of each left-out [`AMD_HANG`] shader, as the title gave it
