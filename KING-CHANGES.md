@@ -578,3 +578,47 @@ The owner reports the boat lit with the ray stand-in, but bright stair-step bloc
 - **Ray tracing off** (F5 / `live::HW_RT` off): King points the title's structure slots at an empty TLAS, so the title's tracer still runs and every ray misses (sky). `clean_rt` and the edge fix don't run then (`hwrt::active`). King's old estimate (`VICTORY_AMBIENT`) stands in only when set. Nothing was changed for RT off: what it looks like has not been seen on this PC since the stand-in, and a blind change could overlight interiors.
 - **Not tested on NVIDIA:** all of the above; this PC has an RX 9070 XT. The NVIDIA memory switches (`RELAY_COPY=0`, `WC_NO_BACK`, `NONCOHERENT_NO_BACK`, `CARD_WINDOWS_MB=0`, `RIPE_BLOCKS=0`) change how buffers are copied and kept, not lighting code. Nothing here ties them to the lighting problems, and they are left as they are.
 - **NVIDIA mode turned off on an NVIDIA card (03:30):** the launcher already sets `nvidia` from the card it detects and ignores a saved `nvidia=0` (test in `choices.rs`). It only falls back to the saved value when it detects no card. A `VICTORY_NVIDIA=0` from Extra or a start script still reaches king.exe. King can't tell where it came from, so on an NVIDIA card it now logs a warning ("an NVIDIA card with VICTORY_NVIDIA=0 …") and doesn't change the value. Test: `nvidia_mode_turned_off_is_noticed`. Not tested on NVIDIA.
+
+### Sky boxes, a blue tree and shoulder steps (2026-12-11, 03:45)
+
+Owner's screenshot (RT on, AMD, free roam by the boat):
+- a stair-step boundary between dark cloud and bright sky above the treeline;
+- one tree clump saturated blue;
+- white stair blocks on the shoulder.
+
+The resolve's second output, the rough-surface specular light (`ROUGH_SPEC`, R9G9B9E5, the size of the light), was only ever cleaned by King's own lighting layer, which is off. `clean_rt` now binds it to `u6` when present (`extra_u` bit 4, `VICTORY_SPEC_CLEAN`). Only on hosts where the probe ray stand-in runs; on unless 0.
+- Garbage colours (NaN, magenta, green, saturated blue: `garbage`) come from the mean of their clean 3×3 neighbours, or else a grey of their own brightness.
+- Other pixels get the same edge rule as the diffuse light (`edge_fix(…, spec)`).
+
+The diffuse light's maroon rule already greys blue-dominant diffuse, so a blue clump in the final picture points to the specular light.
+
+**Sky staircase:** not found. Sky pixels have reverse depth 0, and `edge_fix` returns for them. The sky gets no diffuse or specular GI, so these passes don't draw the steps; a cloud, fog or haze pass does. `731a39171b568298` (heat haze, left out on NVIDIA for silhouette blocks) isn't bound in the newest log, and no saved shot shows the steps or has a `passes.txt`, so the pass can't be named yet. Tested: the passes compile. Not seen in game.
+
+### RTX 5080 black world: AMD-made replacement shaders refused (2026-12-11, 04:05)
+
+Friend's log (`play-1796986429.log`, RTX 5080, NVIDIA mode on, DLSS): they had the 867-file `shader-replace` folder (made on AMD), and 675 shaders were replaced. The NVIDIA driver refused 30 compute pipelines with E_INVALIDARG, 27 of them replacements. Their dispatches were dropped, which explains the black lighting.
+
+The cause is `[WaveSize(64)]`: `dxc -dumpbin` of `b8f3f7979d6bbc50` shows `WaveSize=64`, and the card's waves are at most 32 lanes (`host wave lanes min=32 max=32`). The translation already makes wave32 forms where it can.
+
+`shader_replace` now reads `PSV0`'s minimum expected wave lanes and leaves a replacement to the translation when that exceeds the card's `WaveLaneCountMax` (`wave_misfit`). `key_digest` follows, so the pipeline keys stay right. Tests: synthetic, plus the real file on this PC reads 64.
+
+Not covered: 3 refusals not from the folder (`6b82bc7d22016cb5`, `a1bf269d5b19f025`, `eae3498e6553afa8`; translations).
+
+### Specular clean-up off by default
+
+The owner's run at 03:52 with `VICTORY_SPEC_CLEAN` on was removed (0x887A0004, no breadcrumbs) 42 s after it began. That was the first removal since 01:05, when four came on builds without it. The link isn't proven, but it's now `VICTORY_SPEC_CLEAN=1` to turn on.
+
+### Green blocks in the city (2026-12-11, 04:20)
+
+Owner's F10 `shot-1796987656-f32887` (night street, 04:03 build): bright green 8-pixel blocks on a tree behind a van. Scanning every full-size target in the region:
+- **absent** from the diffuse light (`0x20c261a0620`, `…112300`, `…112100`, R11G11B10);
+- **first seen** in the HDR scene colour `0x209a8116e40` (R16G16B16A16F), then the tonemapped outputs.
+
+So they are added at the lighting composite from another layer; the uncleaned rough-surface specular is the likely one. The capture's PNG of R32_UINT targets shows floats, so the packed specular can't be read back to prove it.
+
+`VICTORY_SPEC_CLEAN` now has three levels:
+- **1, the default:** a light form, each pixel alone with no neighbour reads. A garbage colour (green, magenta, saturated blue) becomes the grey of its middle channel; NaN becomes black.
+- **2:** the full form (3×3 neighbours plus the edge rule), the one on in the 03:53 removal.
+- **0:** off.
+
+Tested: the level parsing; the passes compile. Not seen in game.

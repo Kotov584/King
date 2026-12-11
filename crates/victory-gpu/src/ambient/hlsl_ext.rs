@@ -1859,7 +1859,13 @@ float3 probe_floor(float3 c) {
 // samples on its own surface (depth within 6%): the darker half of them, so
 // samples on the same lit edge don't count. Reverse depth: farther is less.
 Texture2D<float> scene_depth : register(t0);
-float3 edge_fix(int2 p, float3 c) {
+// King: the resolve's rough-surface specular light (R9G9B9E5), when bound
+// (`extra_u` bit 4). With King's own lighting layer off nothing cleaned it:
+// saturated blue or magenta clumps on trees, and white steps along edges
+// against the sky (2026-12-11).
+RWTexture2D<uint> rt_spec : register(u6);
+float3 light_at(bool spec, int2 q) { return spec ? unpack(rt_spec[q]) : unpack(rt_light[q]); }
+float3 edge_fix(int2 p, float3 c, bool spec) {
     if (!(strength > 0.0) || !ok3(c)) return c;
     uint dw, dh;
     scene_depth.GetDimensions(dw, dh);
@@ -1882,8 +1888,8 @@ float3 edge_fix(int2 p, float3 c) {
         if (dq < 0.85 * d0) {
             far = true;
         } else if (abs(dq - d0) < 0.06 * d0) {
-            float3 o = unpack(rt_light[q]);
-            if (!ok3(o) || garbage_refl(o)) continue;
+            float3 o = light_at(spec, q);
+            if (!ok3(o) || (spec ? garbage(o) : garbage_refl(o))) continue;
             float l = dot(o, LUMA);
             same++;
             if (l < lo0) { lo1 = lo0; c1 = c0; lo0 = l; c0 = o; }
@@ -1903,9 +1909,41 @@ float3 edge_fix(int2 p, float3 c) {
 void clean_rt(uint3 at : SV_DispatchThreadID) {
     if (at.x >= width || at.y >= height) return;
     int2 p = int2(at.xy);
+    if ((extra_u & 4u) != 0u) {
+        // The specular light: garbage (NaN, magenta, green, saturated blue)
+        // from its clean 3x3 neighbours or a grey of its own brightness,
+        // then the same edge rule as the diffuse light.
+        float3 s = unpack(rt_spec[p]);
+        float3 s_out = s;
+        if ((extra_u & 8u) == 0u) {
+            // The light form (the default): this pixel alone, no reads of
+            // its neighbours. A garbage colour becomes the grey of its middle
+            // channel (green blocks: the larger of red and blue), so a block
+            // turns neither coloured nor bright; NaN becomes black.
+            if (garbage(s)) {
+                float mid = ok3(s) ? max(min(s.r, s.g), min(max(s.r, s.g), s.b)) : 0.0;
+                s_out = max(mid, 0.0) * float3(1.0, 1.0, 1.0);
+            }
+        } else if (garbage(s)) {
+            float3 sum = 0.0;
+            float n = 0.0;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int2 q = clamp(p + int2(dx, dy), int2(0, 0), int2(width, height) - 1);
+                    float3 o = unpack(rt_spec[q]);
+                    if (!garbage(o)) { sum += o; n += 1.0; }
+                }
+            }
+            float grey = ok3(s) ? dot(max(s, 0.0), LUMA) : 0.0;
+            s_out = n > 0.0 ? sum / n : grey * float3(1.0, 1.0, 1.0);
+        } else {
+            s_out = edge_fix(p, s, true);
+        }
+        if (any(s_out != s)) rt_spec[p] = pack(s_out);
+    }
     float3 c = unpack(rt_light[p]);
     if (!garbage_refl(c)) {
-        float3 edged = edge_fix(p, c);
+        float3 edged = edge_fix(p, c, false);
         if (any(edged != c)) {
             // (Its neighbours read `c` or this; both are light, no race of note.)
             rt_light[p] = pack(probe_floor(edged));

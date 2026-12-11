@@ -400,6 +400,46 @@ pub(crate) fn edge_fix_on() -> bool {
     })
 }
 
+/// King: whether `clean_rt` also cleans the resolve's rough-surface
+/// specular light (garbage colours, and the edge rule): with King's own
+/// lighting layer off nothing did, and it showed saturated blue clumps on
+/// trees and white steps on edges against the sky (2026-12-11). Where the
+/// probe ray stand-in runs (AMD). `VICTORY_SPEC_CLEAN`: 0 off; 1 (the
+/// default) the light form, each pixel alone (garbage colours to grey, no
+/// neighbour reads; the green blocks in the city, 2026-12-11); 2 the full
+/// form (garbage from its 3x3 neighbours, and the edge rule), which was on
+/// in the run that ended in a device removal at 03:53 (not proven its doing).
+pub(crate) fn spec_clean() -> u8 {
+    static LEVEL: OnceLock<u8> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = if crate::pipeline::probe_rays_stand_in_here() {
+            spec_clean_level(std::env::var("VICTORY_SPEC_CLEAN").ok().as_deref())
+        } else {
+            0
+        };
+        tracing::info!(level, "specular light cleaned (VICTORY_SPEC_CLEAN; 0: off, 1: garbage colours per pixel, 2: also from neighbours and the edge rule)");
+        level
+    })
+}
+
+fn spec_clean_level(v: Option<&str>) -> u8 {
+    match v.map(str::trim) {
+        Some("0" | "off") => 0,
+        Some("2") => 2,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn spec_clean_is_the_light_form_unless_asked() {
+    assert_eq!(spec_clean_level(None), 1);
+    assert_eq!(spec_clean_level(Some("1")), 1);
+    assert_eq!(spec_clean_level(Some("0")), 0);
+    assert_eq!(spec_clean_level(Some(" off ")), 0);
+    assert_eq!(spec_clean_level(Some("2")), 2);
+}
+
 /// The neutral probe light's default strength: 1 (the indoor fill's scale)
 /// left the boat as dark as before in the owner's first run, and 4 changed only cutscenes (2026-12-11): back to 1.
 const PROBE_FLOOR_DEFAULT: f32 = 1.0;
@@ -1090,6 +1130,10 @@ fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
     words[2] = if edge_fix_on() { 1.0f32 } else { 0.0 }.to_bits();
     words[6] = views.size[0];
     words[7] = views.size[1];
+    let spec = views.aux_uav.filter(|_| spec_clean() > 0);
+    if spec.is_some() {
+        words[15] = if spec_clean() >= 2 { 4 | 8 } else { 4 };
+    }
     // SAFETY: an open list with the title's view heap set; the buffers bound
     // are kept alive above.
     unsafe {
@@ -1101,7 +1145,7 @@ fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
         s.SetComputeRootDescriptorTable(2, views.depth);
         s.SetComputeRootDescriptorTable(3, views.depth);
         s.SetComputeRootDescriptorTable(4, views.image);
-        s.SetComputeRootDescriptorTable(5, views.image);
+        s.SetComputeRootDescriptorTable(5, spec.unwrap_or(views.image));
         s.SetComputeRootUnorderedAccessView(6, pass.cells.GetGPUVirtualAddress());
         s.SetComputeRootUnorderedAccessView(7, pass.points.GetGPUVirtualAddress());
         s.SetComputeRootUnorderedAccessView(8, pass.stats.GetGPUVirtualAddress());

@@ -80,6 +80,21 @@ struct ReplaceFile {
     blake3: [u8; 32],
     digest_set: bool,
     bindings: Vec<Binding>,
+    /// King: the fewest lanes a wave may have for it (`PSV0`'s minimum
+    /// expected wave lane count; 0: any). `[WaveSize(64)]` programs say 64.
+    wave_min: u32,
+}
+
+/// King: why a program needing waves of `need` lanes cannot run on a card
+/// whose waves are at most `card` lanes (0: not known yet, any is let pass).
+/// NVIDIA cards run waves of 32 alone and refuse `[WaveSize(64)]` pipelines
+/// (E_INVALIDARG): with a replacement folder made on AMD, 27 compute
+/// pipelines were refused and their dispatches dropped on an RTX 5080,
+/// leaving the lighting black (2026-12-11).
+fn wave_misfit(need: u32, card: u32) -> Option<String> {
+    (card != 0 && need > card).then(|| {
+        format!("it needs waves of {need} lanes, and this card's are at most {card} (made for another vendor's card)")
+    })
 }
 
 static FILES: OnceLock<HashMap<(String, &'static str), ReplaceFile>> = OnceLock::new();
@@ -190,6 +205,7 @@ fn parse_container(path: PathBuf, stage: &'static str, kind: ShaderKind, mut byt
         return Err("it has a root signature of its own (RTS0); the host's is made from the translation".to_owned());
     }
     let bindings = parse_bindings(&c)?;
+    let wave_min = wave_lanes_min(&c);
     let digest = victory_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
@@ -202,7 +218,19 @@ fn parse_container(path: PathBuf, stage: &'static str, kind: ShaderKind, mut byt
         blake3,
         digest_set,
         bindings,
+        wave_min,
     })
+}
+
+/// `PSV0`'s `MinimumExpectedWaveLaneCount`: after the 4-byte info size, the
+/// 16-byte stage union, then the minimum (0 when the part is too short).
+fn wave_lanes_min(c: &Container<'_>) -> u32 {
+    let Some(psv) = c.part(FourCC::PSV0).map(|p| p.data) else { return 0 };
+    let info = psv.get(0..4).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize);
+    if info < 24 {
+        return 0;
+    }
+    psv.get(20..24).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
 }
 
 fn parse_bindings(c: &Container<'_>) -> Result<Vec<Binding>, String> {
@@ -288,7 +316,9 @@ pub fn has_any() -> bool {
 /// for `(hash, stage)`, so host pipeline-library keys separate overridden PSOs
 /// from translated ones.
 pub fn key_digest(hash: &str, stage: &str) -> Option<&'static [u8; 32]> {
-    lookup(hash, stage).map(|f| &f.blake3)
+    lookup(hash, stage)
+        .filter(|f| wave_misfit(f.wave_min, victory_shader::emit::host_max_wave()).is_none())
+        .map(|f| &f.blake3)
 }
 
 /// Applies a validated DXIL override to `host` if one is loaded for
@@ -329,6 +359,9 @@ pub(crate) fn apply_built_in(name: &str, kind: ShaderKind, bytes: &[u8], host: &
 }
 
 fn apply_file(file: &ReplaceFile, host: &mut HostShader) -> Result<(), String> {
+    if let Some(why) = wave_misfit(file.wave_min, victory_shader::emit::host_max_wave()) {
+        return Err(why);
+    }
     let undeclared = file.bindings.iter().find_map(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
         (unbounded || (b.lower..=b.upper).any(|r| !declared(host, b, r))).then_some(b)
@@ -477,5 +510,33 @@ mod tests {
         let mut host = sample_host();
         assert!(apply_file(&file, &mut host).is_err());
         assert_eq!(host.dxil, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_wave64_replacement_is_left_to_the_translation_on_a_wave32_card() {
+        let dxil = make_dxil_part(5);
+        let mut psv = make_psv0(&[]);
+        psv[20..24].copy_from_slice(&64u32.to_le_bytes()); // minimum lanes
+        psv[24..28].copy_from_slice(&64u32.to_le_bytes()); // maximum lanes
+        let bytes = make_dxbc(&[(b"DXIL", &dxil), (b"PSV0", &psv)], false);
+        let file = parse_container(PathBuf::from("w.dxil"), "compute", ShaderKind::Compute, bytes).unwrap();
+        assert_eq!(file.wave_min, 64);
+        assert!(wave_misfit(64, 32).is_some(), "NVIDIA: waves of 32 alone");
+        assert!(wave_misfit(64, 64).is_none(), "AMD RDNA: up to 64");
+        assert!(wave_misfit(64, 0).is_none(), "card not known yet");
+        assert!(wave_misfit(0, 32).is_none(), "no wave size asked");
+        let plain = make_dxbc(&[(b"DXIL", &dxil), (b"PSV0", &make_psv0(&[]))], false);
+        let plain = parse_container(PathBuf::from("p.dxil"), "compute", ShaderKind::Compute, plain).unwrap();
+        assert_eq!(plain.wave_min, 0);
+    }
+
+    #[test]
+    fn a_real_wave64_file_reads_its_lanes() {
+        // One of the AMD-made replacement files an RTX 5080 refused, when
+        // this PC has it.
+        let p = Path::new(r"D:\Games\GTA6.Xbox.v1.0.2.1-CYBERLEEK\shader-replace\b8f3f7979d6bbc50.compute.dxil");
+        let Ok(bytes) = std::fs::read(p) else { return };
+        let file = parse_container(p.to_owned(), "compute", ShaderKind::Compute, bytes).unwrap();
+        assert_eq!(file.wave_min, 64);
     }
 }
