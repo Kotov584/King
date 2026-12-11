@@ -2237,7 +2237,7 @@ impl State {
                 continue;
             };
             self.targets.push(record.resource as usize);
-            #[cfg(feature = "diagnostics")]
+            #[cfg(windows)]
             crate::capture::note_target(record.resource);
             views.push(Some((Some(texture), record.desc())));
             keys.push((texture.as_raw() as usize, record.key()));
@@ -2251,7 +2251,7 @@ impl State {
             if crate::resource::depth_and_unordered(record.resource) {
                 crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
             }
-            #[cfg(feature = "diagnostics")]
+            #[cfg(windows)]
             crate::capture::note_target(record.resource);
             Some((texture, record))
         });
@@ -4783,6 +4783,18 @@ impl State {
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             note_dispatch_dropped(self.pipeline as usize, [x, y, z]);
+            // King: an F10 shot keeps what the AMD-hang shaders would have
+            // read (`crate::capture::note_dropped_dispatch`).
+            #[cfg(windows)]
+            if crate::capture::shot(crate::queue::presented() + 1) {
+                let tables = (self.compute.iter().enumerate())
+                    .filter_map(|(slot, root)| match root {
+                        Root::Table(a) => Some((slot, *a)),
+                        _ => None,
+                    })
+                    .collect();
+                crate::capture::note_dropped_dispatch(self.pipeline as This, [x, y, z], tables);
+            }
             record_drop(DropReason::NoPipeline);
             #[cfg(feature = "diagnostics")]
             {
@@ -8311,7 +8323,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
             true
         }
         (View::Unordered(resource, _, _), ResourceType::Uav) => {
-            #[cfg(feature = "diagnostics")]
+            #[cfg(windows)]
             crate::capture::note_target(*resource as This);
             // Some compute-written textures are also read by the title CPU.
             list.texture_written(*resource as This);

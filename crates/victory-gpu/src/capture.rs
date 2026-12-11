@@ -8,6 +8,11 @@
 //! log and the next presented frame is saved there as
 //! `marked-frame-<n>.png`, before the HUD is drawn over it. Nothing is read
 //! back but that one frame, so F10 costs nothing while it is not pressed.
+//!
+//! King: in builds without diagnostics only the F10 shot ([`request_shot`])
+//! is used; the rest stays for the diagnostics builds.
+
+#![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -467,9 +472,213 @@ fn dump_on() -> bool {
     *ON.get_or_init(|| folder().is_some() && crate::switch::on("VICTORY_DUMP_TARGETS"))
 }
 
+/// King: the frame an F10 press asked for every target of (`u64::MAX`:
+/// none). In every build: until F10 is pressed the only cost is this
+/// load where a target is set.
+static SHOT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The folder of the frame in [`SHOT`].
+static SHOT_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where F10 shots go: `VICTORY_SHOT_FOLDER`, else
+/// `%LOCALAPPDATA%\King\captures`.
+fn shot_root() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("VICTORY_SHOT_FOLDER") {
+        return Some(PathBuf::from(dir));
+    }
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("King").join("captures"))
+}
+
+/// The frame after the one being built (whose first targets are already
+/// set): every target it renders to or writes is saved at its present,
+/// with the shadow maps (depth targets) among them, into a folder of its
+/// own (`shot-<time>-f<frame>`). `false` (the title then sees F10) while
+/// one is still waiting or no folder can be made.
+pub(crate) fn request_shot() -> bool {
+    if SHOT.load(Relaxed) != u64::MAX {
+        return true;
+    }
+    let Some(root) = shot_root() else { return false };
+    request_shot_in(&root, crate::queue::presented() + 2)
+}
+
+/// [`request_shot`] of `frame` into a folder in `root`.
+fn request_shot_in(root: &std::path::Path, frame: u64) -> bool {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dir = root.join(format!("shot-{secs}-f{frame}"));
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(%error, dir = %dir.display(), "F10 shot: folder not made");
+        return false;
+    }
+    *SHOT_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.clone());
+    SHOT.store(frame, Relaxed);
+    tracing::info!(frame, dir = %dir.display(), "F10 shot: the frame's targets will be saved");
+    true
+}
+
+/// Whether frame `n` is the F10 shot's.
+pub(crate) fn shot(n: u64) -> bool {
+    let at = SHOT.load(Relaxed);
+    at != u64::MAX && at == n
+}
+
+/// At the present of `frame`, the F10 shot's: saves its targets and ends it.
+pub(crate) fn finish_shot(frame: u64) {
+    let dir = SHOT_DIR.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(dir) = &dir {
+        let saved = dump_targets_in(frame, dir);
+        let dispatches = save_dropped(dir);
+        tracing::info!(frame, saved, dispatches, dir = %dir.display(), "F10 shot saved");
+    }
+    SHOT.store(u64::MAX, Relaxed);
+}
+
+/// King: dispatches of the shaders left out on this card (the AMD-hang
+/// list) in the F10 shot's frame: their groups and their descriptor tables
+/// (the root slot and its first descriptor's address), at most a few.
+static DROPPED: std::sync::Mutex<Vec<(String, [u32; 3], Vec<(usize, u64)>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The descriptors of a table saved for a dropped dispatch: 32 bytes each.
+const TABLE_DESCRIPTORS: u64 = 160;
+
+/// A dispatch of left-out pipeline `pipeline` dropped while the F10 shot's
+/// frame is built: kept for [`finish_shot`] if one of the hang list's.
+pub(crate) fn note_dropped_dispatch(pipeline: crate::object::This, groups: [u32; 3], tables: Vec<(usize, u64)>) {
+    if !shot(crate::queue::presented() + 1) {
+        return;
+    }
+    let hash = crate::pipeline::shader_hashes(pipeline);
+    if !hash.split('+').any(crate::pipeline::amd_hang_listed) {
+        return;
+    }
+    let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if dropped.len() < 4 {
+        dropped.push((hash, groups, tables));
+    }
+}
+
+/// Saves the dispatches [`note_dropped_dispatch`] kept, into `dir`: per
+/// dispatch a folder `dispatch-<hash>-<n>` with `info.txt` (its groups,
+/// tables, and each descriptor of them: `view <table slot> <byte offset>
+/// <kind> <file> <bytes> <words>`) and the bytes of every buffer they view
+/// (`buf-<address>.bin`, title memory as it is at the present). Textures
+/// are named, not saved. How many dispatches were saved.
+fn save_dropped(dir: &std::path::Path) -> usize {
+    use std::fmt::Write;
+    use crate::descriptor::View;
+    let dropped = std::mem::take(&mut *DROPPED.lock().unwrap_or_else(|e| e.into_inner()));
+    for (n, (hash, groups, tables)) in dropped.iter().enumerate() {
+        let out = dir.join(format!("dispatch-{}-{n}", hash.replace('+', "_")));
+        if std::fs::create_dir_all(&out).is_err() {
+            continue;
+        }
+        let mut info = format!("hash {hash}\ngroups {} {} {}\n", groups[0], groups[1], groups[2]);
+        let mut saved = std::collections::BTreeSet::new();
+        for &(slot, table) in tables {
+            let _ = writeln!(info, "table {slot} {table:#x}");
+            for k in 0..TABLE_DESCRIPTORS {
+                let at = table + k * 32;
+                let Some(view) = crate::descriptor::view(at) else { continue };
+                // The memory a buffer view reads: address and bytes.
+                let (kind, memory, words) = match &view {
+                    View::Placed(write, r, d) if r[0] == 1 => {
+                        let address = u64::from(d[10]) | u64::from(d[11]) << 32;
+                        let bytes = u64::from(r[4]) | u64::from(r[5]) << 32;
+                        (if *write { "rw-placed-buffer" } else { "placed-buffer" }, Some((address, bytes)), format!("{r:x?} {d:x?}"))
+                    }
+                    View::Placed(write, r, d) => {
+                        (if *write { "rw-placed-texture" } else { "placed-texture" }, None, format!("{r:x?} {d:x?}"))
+                    }
+                    View::Shader(r, d) | View::Unordered(r, _, d) => {
+                        let rw = matches!(view, View::Unordered(..));
+                        match crate::resource::buffer_bytes(*r as crate::object::This) {
+                            Some((p, bytes)) => {
+                                (if rw { "rw-buffer" } else { "buffer" }, Some((p as u64, bytes)), format!("{d:x?}"))
+                            }
+                            None => (if rw { "rw-texture" } else { "texture" }, None, format!("{r:#x} {d:x?}")),
+                        }
+                    }
+                    View::Constant(address, size) => ("constant", Some((*address, u64::from(*size))), String::new()),
+                    View::Sampler(_) | View::ConsoleSampler(_) => ("sampler", None, String::new()),
+                };
+                let file = match memory {
+                    Some((address, bytes)) if address != 0 && bytes != 0 => {
+                        // The card's bytes where it has a copy (`card-`),
+                        // title memory's as well (`buf-`).
+                        let card = format!("card-{address:x}.bin");
+                        let name = format!("buf-{address:x}.bin");
+                        if saved.insert(address) {
+                            let mut data = vec![0u8; bytes.min(64 << 20) as usize];
+                            crate::host::read_there(address as *const u8, &mut data);
+                            let _ = std::fs::write(out.join(&name), &data);
+                            if let Some(on_card) = read_card(address, bytes.min(64 << 20)) {
+                                let _ = std::fs::write(out.join(&card), on_card);
+                            }
+                        }
+                        if out.join(&card).exists() { format!("{card} {bytes}") } else { format!("{name} {bytes}") }
+                    }
+                    _ => "- 0".to_owned(),
+                };
+                let _ = writeln!(info, "view {slot} {} {kind} {file} {words}", k * 32);
+            }
+        }
+        let _ = std::fs::write(out.join("info.txt"), info);
+    }
+    dropped.len()
+}
+
+/// King: the bytes the card holds for title memory `[address, address +
+/// bytes)`, read back from the host copy shaders use (`crate::shadow`), if
+/// there is one: buffers made and used on the card only are not in title
+/// memory.
+fn read_card(address: u64, bytes: u64) -> Option<Vec<u8>> {
+    let shadow = crate::shadow::peek(address, bytes)?;
+    let (buffer, offset) = shadow.card_place(address)?;
+    let host = crate::host::host()?;
+    let len = bytes.min(shadow.left(address));
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: len.max(1),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut out: Option<ID3D12Resource> = None;
+    let list = host.new_list().ok()?;
+    // SAFETY: plain creation; an open list of ours copying between live
+    // buffers (every submission has run: the buffer has decayed to common).
+    unsafe {
+        host.device
+            .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut out)
+            .ok()?;
+        list.list.CopyBufferRegion(out.as_ref()?, 0, buffer, offset, len);
+    }
+    list.close();
+    host.execute(&[&list]);
+    let out = out?;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copy finished; the mapping spans `len` bytes.
+    unsafe {
+        out.Map(0, None, Some(&mut data)).ok()?;
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len as usize).to_vec();
+        out.Unmap(0, None);
+        Some(bytes)
+    }
+}
+
+/// Whether the texture a frame being built sets is to be noted.
+fn noting(frame: u64) -> bool {
+    shot(frame) || dump_on() && listed(frame)
+}
+
 /// Notes a title texture the frame being built renders to or writes.
 pub(crate) fn note_target(resource: crate::object::This) {
-    if resource.is_null() || !dump_on() || !listed(crate::queue::presented() + 1) {
+    if resource.is_null() || !noting(crate::queue::presented() + 1) {
         return;
     }
     let mut targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
@@ -482,9 +691,16 @@ pub(crate) fn note_target(resource: crate::object::This) {
 
 /// At the present of frame `frame`: saves the noted targets.
 pub(crate) fn dump_targets(frame: u64) {
-    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(folder) = folder() {
+        dump_targets_in(frame, folder);
+    }
+}
+
+/// [`dump_targets`] into `folder`: how many were saved.
+fn dump_targets_in(frame: u64, folder: &std::path::Path) -> usize {
     let targets = std::mem::take(&mut *TARGETS.lock().unwrap_or_else(|e| e.into_inner()));
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else { return 0 };
+    let mut saved = 0;
     for (i, (resource, copy)) in targets.iter().enumerate() {
         let texture = &copy.texture;
         // SAFETY: a live resource.
@@ -494,8 +710,9 @@ pub(crate) fn dump_targets(frame: u64) {
         }
         // Every submission has run; the dump's list moves it there and back.
         let state = copy.state.load(Relaxed);
-        dump_one(host, texture, state, frame, i, *resource as crate::object::This, &d);
+        saved += usize::from(dump_one(host, texture, state, frame, i, *resource as crate::object::This, &d, folder));
     }
+    saved
 }
 
 fn dump_one(
@@ -506,8 +723,9 @@ fn dump_one(
     i: usize,
     resource: crate::object::This,
     d: &D3D12_RESOURCE_DESC,
-) {
-    let Ok(list) = host.new_list() else { return };
+    folder: &std::path::Path,
+) -> bool {
+    let Ok(list) = host.new_list() else { return false };
     let state = D3D12_RESOURCE_STATES(crate::host::legal_state(texture, state) as i32);
     let copy = D3D12_RESOURCE_STATE_COPY_SOURCE;
     // SAFETY: an open list of ours and a live texture.
@@ -538,13 +756,14 @@ fn dump_one(
     if let Some((buffer, footprint)) = stencil {
         stencil_values(&buffer, &footprint, frame, resource);
     }
-    let Some((buffer, footprint)) = read else { return };
+    let Some((buffer, footprint)) = read else { return false };
     let f = footprint.Footprint;
     let mut data = std::ptr::null_mut();
+    let mut saved = false;
     // SAFETY: the copy finished; the mapping spans the footprint's rows.
     unsafe {
         if buffer.Map(0, None, Some(&mut data)).is_err() {
-            return;
+            return false;
         }
         let pitch = f.RowPitch as usize;
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
@@ -573,12 +792,14 @@ fn dump_one(
                 "frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}",
                 d.Width, d.Height, d.Format.0
             );
-            save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
+            save_in(folder, &name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
+            saved = true;
         } else {
             tracing::info!(format = f.Format.0, ?resource, "target not dumped: format");
         }
         buffer.Unmap(0, None);
     }
+    saved
 }
 
 /// Logs which values a stencil plane read back by [`read_back_of`] holds
@@ -973,6 +1194,21 @@ pub(crate) fn recent_levels() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_f10_shot_takes_one_frame_into_a_folder_of_its_own() {
+        let root = std::env::temp_dir().join(format!("king-shot-test-{}", std::process::id()));
+        assert!(!super::shot(7), "nothing asked");
+        assert!(super::request_shot_in(&root, 7));
+        assert!(super::shot(7) && !super::shot(6) && !super::shot(8));
+        assert!(super::noting(7) && !super::noting(8), "only that frame's targets are noted");
+        let dir = super::SHOT_DIR.lock().unwrap().clone().unwrap();
+        assert!(dir.is_dir() && dir.starts_with(&root) && dir.to_string_lossy().ends_with("-f7"));
+        // No host in a test: nothing to save, but the shot ends.
+        super::finish_shot(7);
+        assert!(!super::shot(7) && super::SHOT_DIR.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_f10_mark_picks_the_next_frame_once() {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};

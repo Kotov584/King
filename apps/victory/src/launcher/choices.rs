@@ -635,7 +635,11 @@ impl Choices {
             set("VICTORY_OUTPUT", out_res);
         }
         let (eff_w, eff_h) = self.effective_output();
-        if self.ultrawide || victory_loader::resolution::is_non_16_9(eff_w, eff_h) {
+        // King: not in Series S mode, which runs at the console's 16:9
+        // 1920x1080. With the wide-aspect patches on, the owner's first
+        // Series S start ended 5 s in, with nothing said (play-1796776182);
+        // wider pictures than the title's Series S pools hold end it so.
+        if !self.series_s && (self.ultrawide || victory_loader::resolution::is_non_16_9(eff_w, eff_h)) {
             set("VICTORY_ULTRAWIDE", "1");
         }
         set("VICTORY_FRAME_INTERVAL_MS", &self.cap);
@@ -1001,6 +1005,11 @@ mod tests {
         let ss = Choices { series_s: true, fsr: 1, framegen: true, ..Choices::default() }.settings(false);
         assert_eq!((ss["VICTORY_FSR_4K"].as_str(), ss["VICTORY_FSR_FRAMEGEN"].as_str()), ("quality", "1"));
         assert_eq!(ss["VICTORY_OUTPUT"], "1920x1080");
+        // King: and without the wide-aspect patches, also when ultrawide is chosen.
+        let ss_wide = Choices { series_s: true, ultrawide: true, output: "2560x1600".into(), ..Choices::default() }.settings(false);
+        assert!(!ss_wide.contains_key("VICTORY_ULTRAWIDE"));
+        let sx_wide = Choices { ultrawide: true, ..Choices::default() }.settings(false);
+        assert_eq!(sx_wide["VICTORY_ULTRAWIDE"], "1");
         // (And the output list says so for the entries that do not stand there.)
         let s_mode = Choices { series_s: true, ..Choices::default() };
         assert_eq!(s_mode.series_s_output_label("").as_deref(), Some("1920\u{00d7}1080 (Series S \u{00b7} Default)"));

@@ -348,10 +348,65 @@ The next test is `VICTORY_AMD_HANG_FORM=1 VICTORY_AMD_HANG_BUDGET=64`. If the ca
 The boat and the player were near black with RT on and with RT off. larp-amd 4.6 (commit d9a350d), which the owner says lights them as the console does, has neither of King's two passes over the title's indirect light. Both are now off by default:
 
 - **The no-RT stand-in** (`crate::ambient`, `VICTORY_AMBIENT`): its own indirect light, crease shading and low-light fill. The launcher's BASE set, `scripts/play.ps1` and `scripts/portable/victory-settings.cmd` set it to 0.8; they now set 0. `VICTORY_AMBIENT=1`, or a share such as 0.8, turns it on again.
-- **The RT clean pass** (`clean_rt`, `VICTORY_RT_CLEAN`): it rewrote the title's resolved diffuse light where it judged pixels magenta. It is now off unless `VICTORY_RT_CLEAN=1` (or `on`).
+- **The RT clean pass** (`clean_rt`, `VICTORY_RT_CLEAN`): it rewrites the title's resolved diffuse light where it judges pixels magenta. Off for one build; on again since 17:34 (see below).
 
 With both off, no King pass runs after the title's indirect-light dispatches (`ambient::wanted_after` is false). Checked for other King passes that could darken the picture: `VICTORY_EXPOSURE` is a presentation offset, unset with nothing saved in overlay.txt; HDR10 is off; the light probe (`lightprobe.rs`) only reads.
 
 Not ported from larp: its RT replacement shaders (King translates all of them: "fell back 0"), `heap_first_lane` (same in both), the loop limits (same), and the RX 9000 leave-out of mesh 06a8af4c912176a2 (no King log shows it crashing).
 
 Tests: `ambient` group (9) and the launcher group (46) pass.
+
+### Follow-up: the RT clean pass on again (2026-12-08, 17:34)
+
+With `clean_rt` off, grass came out purple (the scene with Gates before Lucia leaves prison). The pass rewrites only magenta and maroon pixels, so it was not what made the boat dark. It is on again by default, and `VICTORY_RT_CLEAN=0` (or `off`) turns it off. The no-RT stand-in (`VICTORY_AMBIENT`) stays off. The owner saw the boat only a little brighter without both, so the main cause of the dark boat is still open.
+
+Series S: the first Series S run on this PC (play-1796776182) stopped 5 s in, at 17:29:47, with no error, panic or Windows crash record. The last lines are the title-cheats catalogue scans. In a Series X run the next step is making the FidelityFX upscaler context. The cause is not known yet; the launcher shows the exit code.
+
+### Series S without the wide-aspect patches (2026-12-08, 17:38)
+
+The launcher set `VICTORY_ULTRAWIDE=1` in Series S mode too, because the owner has ultrawide on (output 2560x1600). The Series S run applied the "ultrawide aspect-ratio snap" patch, then ended 5 s in with nothing said. `run.rs` already notes that Series S starts with pictures larger than 1920x1080 die while starting. Series S mode now never sets `VICTORY_ULTRAWIDE`; Series X is unchanged. The launcher tests (46) pass, including a new check. The cause is likely, but no Series S run has proved it yet.
+
+Shadows, checked offline against larp-amd: the sampler translation (comparison function, border colour, LOD) is the same. King maps the console's half-border modes to clamp, where larp passes them through. Depth bias comes from the console's state in both. Nothing offline explains a fully shadowed boat.
+
+### A worst-case run of the AMD-hang shader, for the card (2026-12-08, 17:50)
+
+`pipeline::compile_probe::dispatch_probe` (ignored; run it with `--exact`) runs a translation of `39f0e9aeb156a61c` (`KING_PROBE_DXIL`) on the card and times it. It refuses to start while king.exe runs. All 38 heap views the translation makes are in place, each in its own slot (`the_hang_shaders_views_get_slots_of_their_own`): typed and raw buffers, textures, and the written buffers. Every word they hold is `KING_PROBE_FILL`, so data the loops read never ends them early. The group count goes 1, 8, 64, 512, 4000 (the game's) and only steps up while the next run, scaled from the last, stays under 400 ms. The card resets at about 2 s.
+
+The budgeted translation of 64 and of 4096 (byte for byte the build that hung the card at 17:03) are in the session's scratchpad. `run-dispatch.ps1` runs them one at a time with five fills, smallest budget first, and stops at the first failure.
+
+### F10 saves one frame's targets, in the normal build (2026-12-08, 18:10)
+
+F10 now works in every build, not only diagnostics ones. It saves every texture the next whole frame renders to or writes into `%LOCALAPPDATA%\King\captures\shot-<time>-f<frame>`, as PNGs at half size, at that frame's present. `VICTORY_SHOT_FOLDER` overrides the folder. That covers the gbuffer, the depth and shadow maps (the first slice of an array), and the lighting results. Until F10 is pressed, the only cost is one atomic load where a target is set. The save stalls that one frame for a moment. In a diagnostics build with `VICTORY_MARK_FRAME_DIR` set, F10 still marks as before. F10 no longer reaches the title (Windows would otherwise open its menu mode on it). `capture.rs` is compiled in every build now; what the normal build doesn't use is allowed as dead code there. Test: `a_f10_shot_takes_one_frame_into_a_folder_of_its_own`.
+
+### Card runs of the AMD-hang shader, and what it is (2026-12-10)
+
+`dispatch_probe` on the RX 9070 XT, with king.exe closed and one run at a time:
+- **Budget 64**, ten fills: every run took 0.5–0.6 ms, from 1 to 4,000 groups.
+- **Budget 4096** (the build that hung the card in game at 17:03 on 12-08), five fills: the same.
+- The pipeline took 201–203 s to make. Nothing reset.
+
+The shader leaves on a per-group record word that is negative or NaN; the other fills pass that check. With one value in every buffer, the shader never reaches what hung the card in game, so these runs prove nothing about the game's data. It stays left out.
+
+What the shader does (from its translation): one group per probe or surfel. The record holds 13-bit x/y and an 8-bit normal. It builds a tangent frame from the normal (the branchless orthonormal basis), draws random directions with an LCG hash, and marches them through about 17 textures. Each group writes `cell << 8 | value8` to a typed buffer at its group index, and atomic-adds the value into a per-cell grid. This is likely the dynamic-object GI or visibility update the boats and characters read: with it left out, that grid stays as it was.
+
+The last two starts, at 18:11 on 12-08, were in Series S mode. Both stopped about 5 s in on a breakpoint in the title's code (0x80000003; dump `victory-1796778703-16928-crash.dmp`). Leaving out the wide-aspect patches didn't fix Series S.
+
+### Series S: Quality in place of Native (2026-12-10)
+
+All three Series S starts on this PC died about 5 s in, on the title's breakpoint after its out-of-memory call (`title+0x2219650`, called from its write-combined heap allocator `title+0x4fac3c0`). The request was 0x882000 bytes at 64 KiB alignment: a 2048x1088 32-bit picture, one full-size 1920x1080 target. The overlay had saved `fsr_profile=native`, so the title drew at the full output size. Its Series S heaps, at 1,277 MB against Series X's 2,199, are sized for its two-thirds render. `run.rs` `series_s_profile` now turns Native into Quality in Series S mode, with a warning; other profiles are kept. Test: `series_s_renders_below_its_output`. Not yet proven by a run. The first Series S start builds a new image (`fsr-quality-4k-sdr`).
+
+### F10 also keeps the left-out GI shader's inputs (2026-12-11)
+
+The F10 shot of 00:04 shows the boat's albedo right: white hull, blue stripe, the right clothes. The final picture shows the boat backlit and nearly black, with no sky or bounce light even on surfaces facing up. Water, sky and bridge are normal. The light missing on moving objects is the indirect light, which `39f0e9aeb156a61c` (left out on AMD) makes.
+
+An F10 shot now also saves the dispatches of the AMD-hang shaders that were dropped in its frame (`capture::note_dropped_dispatch`, at most 4). Each goes into its own folder `dispatch-<hash>-<n>`, holding:
+- `info.txt`: the groups, the descriptor tables, and every descriptor of the first 160 in each table.
+- every buffer they view, as title memory at the present.
+
+Textures are named, not saved. `dispatch_probe` with `KING_PROBE_CAPTURE=<that folder>` replays it with those bytes, each view a piece of its own. Missing ones are zeros, and textures are the fill. The group ramp ends at the game's count. The game asks for 3,600 groups a frame (log of 00:01). Not tested yet: a placed view's address is taken as its first byte.
+
+### Replay of the real frame (2026-12-11, 00:17)
+
+With king.exe closed, `dispatch_probe` replayed `KING_PROBE_CAPTURE=shot-1796973385-f9642\dispatch-39f0e9aeb156a61c-0`, one run at a time. Budget 64 and budget 4096 both took 0.5 ms from 1 to 3,600 groups. Nothing reset.
+
+All 38 views were found. The buffers the CPU writes hold data: the loop count at byte 500 is 4, plus the scene and constant buffers. The buffers earlier GPU passes make are all zeros in title memory: the per-group records (cb1+320), the probe lists (cb1+160, cb1+64/96, cb0+384/1600), and the three it writes. King keeps those on the card only, so the replay ran with every record at zero. That shows nothing about the hang, which needs the card's copies of those buffers. The shader stays left out. No stand-in is built yet: the format of its output grid can't be read from zeros.

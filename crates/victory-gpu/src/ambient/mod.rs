@@ -358,19 +358,18 @@ pub(crate) fn on() -> bool {
 }
 
 /// King: with hardware ray tracing on, whether the title's resolved diffuse
-/// light is cleaned of magenta (`clean_rt`). Off unless `VICTORY_RT_CLEAN=1`:
-/// with it and the stand-in on, the boat and the player came out near black
-/// where larp, which has neither, lights them as the console does
-/// (2026-12-08).
+/// light is cleaned of magenta (`clean_rt`). On unless `VICTORY_RT_CLEAN=0`:
+/// off, grass came out purple (2026-12-08); it rewrites only magenta and
+/// maroon pixels, so it was not what made the boat and the player dark.
 pub(crate) fn rt_clean_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| rt_clean_asked(std::env::var("VICTORY_RT_CLEAN").ok().as_deref())) && crate::hwrt::active()
 }
 
-/// `VICTORY_RT_CLEAN`: `1` or `on` turns the cleaning on; unset or anything
-/// else leaves the title's light as it is.
+/// `VICTORY_RT_CLEAN`: `0` or `off` leaves the title's light as it is;
+/// unset or anything else cleans it.
 fn rt_clean_asked(v: Option<&str>) -> bool {
-    v.map(str::trim).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on"))
+    !v.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
 /// Whether `role`'s dispatch gets a pass after it: the stand-in's, or the
@@ -1656,14 +1655,14 @@ mod tests {
         assert_eq!(parse("off"), Set::Off);
         assert_eq!(parse("0"), Set::Off);
         assert_eq!(parse("0.8"), Set::Estimate(0.8));
-        // Off unless asked: unset, empty and 0 leave the title's light alone.
+        // The stand-in is off unless asked: unset, empty and 0.
         assert_eq!(parse(""), Set::Off);
         assert_eq!(parse("0"), Set::Off);
         assert_eq!(parse("1"), Set::Estimate(1.0));
-        assert!(!rt_clean_asked(None));
-        assert!(!rt_clean_asked(Some("0")));
+        assert!(rt_clean_asked(None));
         assert!(rt_clean_asked(Some(" 1")));
-        assert!(rt_clean_asked(Some("ON")));
+        assert!(!rt_clean_asked(Some("0")));
+        assert!(!rt_clean_asked(Some("OFF")));
         assert_eq!(parse("constant:0.3"), Set::Constant(0.3));
         assert_eq!(parse("constant:nan"), Set::Off);
     }

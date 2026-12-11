@@ -981,7 +981,7 @@ pub(crate) fn title_presents() -> u64 {
     FRAMES.load(Ordering::Relaxed)
 }
 
-#[cfg(feature = "diagnostics")]
+#[cfg(windows)]
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
 }
@@ -1051,6 +1051,12 @@ extern "system" fn present(
             let (hits, misses) = crate::shader_cache::counts();
             tracing::info!(hits, misses, "shaders from the cache and translated so far");
         }
+    }
+    // King: an F10 shot's frame (every build).
+    #[cfg(windows)]
+    if crate::capture::shot(frame) {
+        before_sync();
+        crate::capture::finish_shot(frame);
     }
     #[cfg(all(windows, feature = "diagnostics"))]
     {

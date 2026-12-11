@@ -965,6 +965,7 @@ mod library;
 #[cfg(windows)]
 mod make;
 pub(crate) use make::amd_hang_budget_for;
+pub(crate) use make::amd_hang_listed;
 #[cfg(all(test, windows))]
 mod compile_probe;
 #[cfg(windows)]

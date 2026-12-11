@@ -190,6 +190,14 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
         if marks_issue(vk, key_down, repeat) && crate::capture::request_mark() {
             return Some(0);
         }
+        // King: otherwise F10 saves every target of the next whole frame
+        // (`crate::capture::request_shot`), in every build.
+        if vk == VK_F10 && (key_down || key_up) {
+            if key_down && !repeat && !crate::capture::request_shot() {
+                return None;
+            }
+            return Some(0);
+        }
         if vk == VK_F1 || vk == VK_F3 {
             if key_down && !repeat {
                 if vk == VK_F1 {

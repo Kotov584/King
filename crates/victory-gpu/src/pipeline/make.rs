@@ -867,6 +867,11 @@ pub(crate) fn amd_hang_budget_for(hash: &str) -> Option<u32> {
         .then(amd_hang_budget)
 }
 
+/// Whether shader `hash` is on the [`AMD_HANG`] list.
+pub(crate) fn amd_hang_listed(hash: &str) -> bool {
+    AMD_HANG.contains(&hash)
+}
+
 fn amd_hang_budget_when(hash: &str, nvidia: bool, forced: bool, form: bool) -> bool {
     !nvidia && !forced && form && AMD_HANG.contains(&hash)
 }

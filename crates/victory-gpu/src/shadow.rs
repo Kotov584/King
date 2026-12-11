@@ -4867,6 +4867,13 @@ impl Shadow {
         (self.start, self.len)
     }
 
+    /// King: the buffer shaders see and the byte in it of a title address
+    /// inside the copy (`crate::capture`'s F10 shot reads it back).
+    pub(crate) fn card_place(&self, address: u64) -> Option<(&ID3D12Resource, u64)> {
+        let at = self.offset_in(address)?;
+        Some((&self.buffer, self.card.as_ref().map_or(0, |c| c.offset) + at))
+    }
+
     /// The offset of a title address in the copy, if it lies in it.
     pub(crate) fn offset_in(&self, address: u64) -> Option<u64> {
         address.checked_sub(self.start).filter(|&at| at < self.len)

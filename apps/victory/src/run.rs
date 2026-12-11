@@ -61,6 +61,20 @@ fn series_s_output_refused(asked: Option<(u32, u32)>) -> Option<String> {
     })
 }
 
+/// King: the PC upscaler profile a Series S run uses for `asked`: Quality
+/// in place of Native, whose full-size pictures do not fit the title's
+/// Series S memory.
+#[cfg(any(windows, test))]
+fn series_s_profile(asked: Option<fsr_4k::FsrPreset>) -> Option<fsr_4k::FsrPreset> {
+    match asked {
+        Some(fsr_4k::FsrPreset::Native) => {
+            tracing::warn!("Series S mode: the Native profile does not fit the title's Series S memory; Quality is used");
+            Some(fsr_4k::FsrPreset::Quality)
+        }
+        other => other,
+    }
+}
+
 /// The output size a Series S run asks for in place of `asked`
 /// (`VICTORY_OUTPUT`), if another: [`SERIES_S_OUTPUT`] where none is asked
 /// for with the PC upscaler (`pc_upscaler`), so the settings another console
@@ -210,6 +224,15 @@ pub fn run(
     };
     if fsr.is_none() && victory_hle::modules::fidelityfx::dlss_requested() {
         fsr = Some(fsr_4k::FsrPreset::Quality);
+    }
+    // King: Series S mode with the Native profile renders the title's
+    // pictures at the full 1920x1080 output, larger than its Series S pools
+    // are made for: its write-combined heap ran out while starting (the
+    // breakpoint after its out-of-memory call, 12-08 18:11, a 2048x1088
+    // 32-bit picture asked for). Quality renders at two thirds, as the
+    // console does.
+    if matches!(console, Console::SeriesS) {
+        fsr = series_s_profile(fsr);
     }
     // Series S mode: the output size it runs at, or why it cannot start
     // (said, not started).
@@ -1104,6 +1127,15 @@ mod absent_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn series_s_renders_below_its_output() {
+        use super::fsr_4k::FsrPreset as P;
+        assert_eq!(super::series_s_profile(Some(P::Native)), Some(P::Quality));
+        for kept in [None, Some(P::Quality), Some(P::Balanced), Some(P::Performance), Some(P::UltraPerformance)] {
+            assert_eq!(super::series_s_profile(kept), kept);
+        }
+    }
 
     #[test]
     fn series_s_takes_no_output_above_its_own() {
