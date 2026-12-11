@@ -381,6 +381,22 @@ pub(crate) fn probe_floor() -> f32 {
     })
 }
 
+/// King: whether `clean_rt` keeps background light off the edges of near
+/// things (`edge_fix` in `hlsl_ext`). With King's probe ray stand-in the
+/// title places no extra probes where a screen tile holds a near thing in
+/// front of a far one (39f0 did, in probe layers 1-3: all -1 in the boat
+/// shot), so the near thing's edge pixels take the far probe's light: bright
+/// stair-step blocks on hands and shoulders against water and sky
+/// (2026-12-11). On unless `VICTORY_EDGE_FIX=0`.
+pub(crate) fn edge_fix_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rt_clean_asked(std::env::var("VICTORY_EDGE_FIX").ok().as_deref());
+        tracing::info!(on, "edge light fix: near edges keep the light of their own surface (VICTORY_EDGE_FIX; 0: off)");
+        on
+    })
+}
+
 /// The neutral probe light's default strength: 1 (the indoor fill's scale)
 /// left the boat as dark as before in the owner's first run, and 4 changed only cutscenes (2026-12-11): back to 1.
 const PROBE_FLOOR_DEFAULT: f32 = 1.0;
@@ -1068,6 +1084,7 @@ fn clean_rt(list: &HostList, pass: &Pass, views: &Views) -> bool {
     let l = &list.list;
     let mut words = [0u32; 16];
     words[1] = probe_floor().to_bits();
+    words[2] = if edge_fix_on() { 1.0f32 } else { 0.0 }.to_bits();
     words[6] = views.size[0];
     words[7] = views.size[1];
     // SAFETY: an open list with the title's view heap set; the buffers bound

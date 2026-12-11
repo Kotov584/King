@@ -562,3 +562,11 @@ Card replay (king.exe closed) of `shot-1796974541-f8567`: made in 0.0 s; 1 to 3,
 - 181,504 ray slots (1,418 × 128);
 - every distance slot;
 - 11 tile counters.
+
+### Edge blocks on hands and shoulders: the edge light fix (2026-12-11, 03:10)
+
+The owner reports the boat lit with the ray stand-in, but bright stair-step blocks remain along near things' edges against water and sky (hands, shoulders, the rail).
+
+39f0 also refreshes probe layers 1–3 (`%1420` loop: `slot = layer*W*H + g`). It places extra probes in a tile where the pixels' depth differs from the grid probe's (`%1087`, from the depth-change textures at cb1+192/256), and invalidates the rest (`-1.0`). In the boat shot all 10,800 records of layers 1–3 are -1. So no tile has a probe on the near thing, and its edge takes the far probe's light, a tile wide (cells of 32 px; grid 80×45, 5×3 tiles of the counters). Placing those probes needs 39f0's screen march through its textures, which is what hung the card, so it isn't copied.
+
+`clean_rt` (after the title's GI resolve, gameplay and cutscenes) now has `edge_fix`. It applies to a pixel with a farther surface 16 or 32 px away (8 directions each, reverse depth < 0.85×). That pixel keeps at most 1.25× the light of the darker two samples on its own surface (depth within 6%), dimmed to no less than 0.35 of its own. It reads depth from the resolve's t0, scaled if its size differs. It uses 16 fixed samples and no loops of its own. `VICTORY_EDGE_FIX=0` turns it off. The passes compile (`the_passes_compile`); not yet seen in game.

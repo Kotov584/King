@@ -1850,6 +1850,54 @@ float3 probe_floor(float3 c) {
     float3 f = constant * float3(0.14, 0.15, 0.17);
     return ok3(c) ? max(c, f) : f;
 }
+// King: the edge light fix (`strength` > 0, VICTORY_EDGE_FIX). Where a
+// screen-probe tile holds a near thing in front of a far one, the title
+// places extra probes on the near thing (its ray generator, left out on AMD,
+// did); without them the near thing's edge takes the far probe's light, in
+// bright steps a tile wide. A pixel with farther surfaces around it (16 and
+// 32 px off, 8 ways) keeps at most a little more than the light of the
+// samples on its own surface (depth within 6%): the darker half of them, so
+// samples on the same lit edge don't count. Reverse depth: farther is less.
+Texture2D<float> scene_depth : register(t0);
+float3 edge_fix(int2 p, float3 c) {
+    if (!(strength > 0.0) || !ok3(c)) return c;
+    uint dw, dh;
+    scene_depth.GetDimensions(dw, dh);
+    if (dw == 0 || dh == 0) return c;
+    float2 scale = float2(dw, dh) / float2(width, height);
+    int2 dmax = int2(dw, dh) - 1;
+    float d0 = scene_depth.Load(int3(clamp(int2((float2(p) + 0.5) * scale), int2(0, 0), dmax), 0));
+    if (!(d0 > 0.0)) return c;
+    float own = dot(c, LUMA);
+    // The two lowest of the same-surface samples, and whether any is far.
+    float lo0 = 1e30, lo1 = 1e30;
+    float3 c0 = c, c1 = c;
+    uint same = 0;
+    bool far = false;
+    [unroll] for (int i = 0; i < 16; i++) {
+        float a = (i & 7) * 0.78539816 + ((i >> 3) != 0 ? 0.39269908 : 0.0);
+        float r = (i >> 3) != 0 ? 32.0 : 16.0;
+        int2 q = clamp(p + int2(round(float2(cos(a), sin(a)) * r)), int2(0, 0), int2(width, height) - 1);
+        float dq = scene_depth.Load(int3(clamp(int2((float2(q) + 0.5) * scale), int2(0, 0), dmax), 0));
+        if (dq < 0.85 * d0) {
+            far = true;
+        } else if (abs(dq - d0) < 0.06 * d0) {
+            float3 o = unpack(rt_light[q]);
+            if (!ok3(o) || garbage_refl(o)) continue;
+            float l = dot(o, LUMA);
+            same++;
+            if (l < lo0) { lo1 = lo0; c1 = c0; lo0 = l; c0 = o; }
+            else if (l < lo1) { lo1 = l; c1 = o; }
+        }
+    }
+    if (!far || same < 2) return c;
+    float3 ref = 0.5 * (c0 + c1);
+    float top = 1.25 * dot(ref, LUMA) + 1e-4;
+    if (own <= top) return c;
+    // Dimmed to that, never below a third of its own: a sample in a crease
+    // must not black the edge out.
+    return c * max(top / own, 0.35);
+}
 [RootSignature(RS_EXT)]
 [numthreads(8, 8, 1)]
 void clean_rt(uint3 at : SV_DispatchThreadID) {
@@ -1857,6 +1905,12 @@ void clean_rt(uint3 at : SV_DispatchThreadID) {
     int2 p = int2(at.xy);
     float3 c = unpack(rt_light[p]);
     if (!garbage_refl(c)) {
+        float3 edged = edge_fix(p, c);
+        if (any(edged != c)) {
+            // (Its neighbours read `c` or this; both are light, no race of note.)
+            rt_light[p] = pack(probe_floor(edged));
+            return;
+        }
         // King: foliage's bounce light came out dark maroon (green far
         // under red and blue, too dim for `garbage_refl`). Light bounced
         // off plants and ground is never that; red neon is lost with it.
